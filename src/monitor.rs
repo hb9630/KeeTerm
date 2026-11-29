@@ -66,10 +66,15 @@ fn load() -> MonFile {
         .unwrap_or_default()
 }
 
-/// 指标采集命令(目标机 Linux):CPU 两次采样、内存、存储(root 分区)、温度(sysfs thermal_zone 取最大,
-/// 有则显示零依赖)、GPU(有 nvidia-smi 才出,含温度)。
+/// 指标采集命令(目标机 Linux):CPU 两次采样、内存、存储(root 分区)、温度、GPU(有 nvidia-smi 才出,含温度)。
+/// 温度四级瀑布(前级有值即止):
+///   1) 真实 CPU 通道:coretemp(Intel Package/各核)/zenpower 全通道 + k10temp 的非 Tctl 通道
+///      (AMD 的 Tctl 带固定偏移刻意虚高,单 CCD 机型只暴露 Tctl → 真实 die 拿不到)
+///   2) amdgpu(APU 核显与 CPU 同封装,或独显卡——都是无偏移的真实 die 温度)
+///   3) thermal_zone 最大值(ARM 板/虚拟机常规来源;x86 桌面常是 ACPI 死值)
+///   4) k10temp Tctl 兜底(总比没有强)
 /// LC_ALL=C:目标机中文 locale 会把 free/df 的行标签列名汉化,awk 匹配失效。
-const METRIC_CMD: &str = r#"export LC_ALL=C; vmstat 1 2 | awk 'END{printf "CPU %d%%\n", 100-$15}'; free -b | awk '/^Mem:/{printf "内存 %d%% · %.0fG\n", $3*100/$2, $2/1073741824}'; df -h / | awk 'NR==2{printf "存储 %s · %s\n", $5, $2}'; m=0; for z in /sys/class/thermal/thermal_zone*/temp; do v=$(cat "$z" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done; [ "$m" -gt 0 ] 2>/dev/null && printf '温度 %d°C\n' $((m/1000)); command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits | head -1 | awk -F', ' '{if ($2 ~ /^\[/) printf "GPU %s%% · %s°C\n", $1, $4; else printf "GPU %s%% · %s/%s MiB · %s°C\n", $1, $2, $3, $4}'; true"#;
+const METRIC_CMD: &str = r#"export LC_ALL=C; vmstat 1 2 | awk 'END{printf "CPU %d%%\n", 100-$15}'; free -b | awk '/^Mem:/{printf "内存 %d%% · %.0fG\n", $3*100/$2, $2/1073741824}'; df -h / | awk 'NR==2{printf "存储 %s · %s\n", $5, $2}'; m=0; for h in /sys/class/hwmon/hwmon*; do n=$(cat "$h/name" 2>/dev/null); case "$n" in coretemp|zenpower) for t in "$h"/temp*_input; do v=$(cat "$t" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done;; k10temp) for t in "$h"/temp*_input; do [ "$(cat "${t%_input}_label" 2>/dev/null)" != "Tctl" ] && { v=$(cat "$t" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; }; done;; esac; done; [ "$m" -eq 0 ] && for h in /sys/class/hwmon/hwmon*; do [ "$(cat "$h/name" 2>/dev/null)" = amdgpu ] && for t in "$h"/temp*_input; do v=$(cat "$t" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done; done; [ "$m" -eq 0 ] && for z in /sys/class/thermal/thermal_zone*/temp; do v=$(cat "$z" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done; [ "$m" -eq 0 ] && for h in /sys/class/hwmon/hwmon*; do [ "$(cat "$h/name" 2>/dev/null)" = k10temp ] && for t in "$h"/temp*_input; do v=$(cat "$t" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done; done; [ "$m" -gt 0 ] 2>/dev/null && printf '温度 %d°C\n' $((m/1000)); command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits | head -1 | awk -F', ' '{if ($2 ~ /^\[/) printf "GPU %s%% · %s°C\n", $1, $4; else printf "GPU %s%% · %s/%s MiB · %s°C\n", $1, $2, $3, $4}'; true"#;
 
 fn parse_rows(out: &[u8]) -> Option<Vec<Row>> {
     let mut rows = vec![];
