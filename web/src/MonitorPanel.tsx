@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, cn, toast } from "./lib";
 import { t } from "./i18n";
-import { Activity, Cpu, Image as ImageIcon, Plus, Server, type LucideIcon } from "lucide-react";
+import { Activity, Cpu, Image as ImageIcon, Maximize, Minus, Server, Settings, X, type LucideIcon } from "lucide-react";
 
 type Row = { k: string; v: string };
 type HostStat = { online?: boolean; rows?: Row[]; hist?: number[] };
@@ -365,7 +365,8 @@ export function readMonMode(): MonMode {
   return mobile ? "hidden" : "open";
 }
 
-/** 右侧监控栏:头部 Activity 开关+时钟+配置;展开=卡片列(左缘把手可拖宽,可拖拽排序)。
+/** 右侧监控栏:头部窗口语义按钮(−缩起/✕关闭;窄轨=□展开/✕关闭)+时钟+配置;
+ *  展开=卡片列(左缘把手可拖宽,可拖拽排序)。
  *  mode 由 App 持有(hidden 时 tab 条心电图钮即入口) */
 export default function MonitorAside({ mode, onMode }: { mode: MonMode; onMode: (m: MonMode) => void }) {
   useEffect(() => { localStorage.setItem("tg_mon_mode", mode); }, [mode]);
@@ -383,9 +384,25 @@ export default function MonitorAside({ mode, onMode }: { mode: MonMode; onMode: 
     window.addEventListener("resize", r);
     return () => window.removeEventListener("resize", r);
   }, []);
-  // 头部 Activity 循环:桌面 open→mini→hidden→open;手机 open↔hidden(缩起即隐藏,无窄轨态)
   const isMobile = vw < 768;
-  const cycle = () => onMode(mode === "open" ? (isMobile ? "hidden" : "mini") : mode === "mini" ? "hidden" : "open");
+  // 心电图菜单:hover 即展开,移出(按钮↔菜单过渡留 180ms)收起;点外/选项点击也收
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const monBtnRef = useRef<HTMLButtonElement | null>(null);
+  const hoverT = useRef(0);
+  const openMenu = () => {
+    window.clearTimeout(hoverT.current);
+    const r = monBtnRef.current?.getBoundingClientRect();
+    if (r) setMenuPos({ left: Math.max(8, r.left - 104), top: r.bottom + 2 });   // 菜单宽~112,右缘对齐按钮
+    setMenuOpen(true);
+  };
+  const closeMenuSoon = () => { hoverT.current = window.setTimeout(() => setMenuOpen(false), 180); };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest("[data-mon-menu]")) setMenuOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menuOpen]);
   const wDrag = useRef<{ id: number; startX: number; startW: number } | null>(null);
   const [wDragging, setWDragging] = useState(false);
   const onWDown = (e: React.PointerEvent) => {
@@ -563,20 +580,47 @@ export default function MonitorAside({ mode, onMode }: { mode: MonMode; onMode: 
           className={cn("absolute inset-y-0 left-0 z-20 w-2 cursor-col-resize",
             wDragging ? "bg-primary/40" : "hover:bg-primary/30")} />
       )}
+      {/* 头部:♥(点击弹配置/缩起/关闭菜单)+标题+时钟;窄轨只 ♥ 一个图标(菜单含展开)。
+       *  隐藏后入口=tab 条心电图(=打开)。 */}
       <div className={cn("flex h-9 shrink-0 items-center gap-2 border-b border-border/70 px-2", mode !== "open" && "justify-center px-0")}>
-        <button type="button" onClick={cycle} title={t("循环:展开 → 缩起 → 隐藏")}
-          className="flex cursor-pointer items-center rounded p-1.5 text-base font-semibold text-foreground hover:text-primary">
+        <button type="button" ref={monBtnRef} data-mon-menu onMouseEnter={openMenu} onMouseLeave={closeMenuSoon}
+          title={t("监控栏操作")}
+          className={cn("flex cursor-pointer items-center rounded p-1 hover:bg-accent",
+            mode === "open" ? "text-[#3fb950]" : "text-foreground hover:text-primary")}>
           <Activity className="inline size-4" />
         </button>
         {mode === "open" && <>
           <span className="text-[13px] font-semibold">{t("监控")}</span>
           <LiveClock />
-          <button onClick={openCfg} title={t("配置监控项(主机 / URL 探针)")}
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground">
-            <Plus className="size-3.5" />
-          </button>
         </>}
       </div>
+      {menuOpen && menuPos && (
+        <div data-mon-menu onMouseEnter={() => window.clearTimeout(hoverT.current)} onMouseLeave={closeMenuSoon}
+          className="fixed z-50 w-28 rounded-md border border-border bg-popover p-1 text-[13px] text-popover-foreground shadow-lg"
+          style={{ left: menuPos.left, top: menuPos.top }}>
+          <button onClick={() => { setMenuOpen(false); openCfg(); }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
+            <Settings className="h-3.5 w-3.5 text-muted-foreground" /><span className="flex-1">{t("配置")}</span>
+          </button>
+          {mode === "open" && !isMobile && (
+            <button onClick={() => { setMenuOpen(false); onMode("mini"); }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
+              <Minus className="h-3.5 w-3.5 text-muted-foreground" /><span className="flex-1">{t("缩起")}</span>
+            </button>
+          )}
+          {mode !== "open" && (
+            <button onClick={() => { setMenuOpen(false); onMode("open"); }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent">
+              <Maximize className="h-3.5 w-3.5 text-muted-foreground" /><span className="flex-1">{t("展开")}</span>
+            </button>
+          )}
+          <div className="mx-2 my-1 h-px bg-border/70" />
+          <button onClick={() => { setMenuOpen(false); onMode("hidden"); }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-red-500 hover:bg-accent">
+            <X className="h-3.5 w-3.5" /><span className="flex-1">{t("关闭")}</span>
+          </button>
+        </div>
+      )}
       {mode !== "open" ? (
         <MiniRail hosts={hosts} probes={probes} items={items} />
       ) : (
