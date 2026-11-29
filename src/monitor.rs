@@ -66,9 +66,10 @@ fn load() -> MonFile {
         .unwrap_or_default()
 }
 
-/// 指标采集命令(目标机 Linux):CPU 两次采样、内存、存储(root 分区)、GPU(有 nvidia-smi 才出)。
+/// 指标采集命令(目标机 Linux):CPU 两次采样、内存、存储(root 分区)、温度(sysfs thermal_zone 取最大,
+/// 有则显示零依赖)、GPU(有 nvidia-smi 才出,含温度)。
 /// LC_ALL=C:目标机中文 locale 会把 free/df 的行标签列名汉化,awk 匹配失效。
-const METRIC_CMD: &str = r#"export LC_ALL=C; vmstat 1 2 | awk 'END{printf "CPU %d%%\n", 100-$15}'; free -b | awk '/^Mem:/{printf "内存 %d%% · %.0fG\n", $3*100/$2, $2/1073741824}'; df -h / | awk 'NR==2{printf "存储 %s · %s\n", $5, $2}'; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits | head -1 | awk -F', ' '{if ($2 ~ /^\[/) printf "GPU %s%%\n", $1; else printf "GPU %s%% · %s/%s MiB\n", $1, $2, $3}'; true"#;
+const METRIC_CMD: &str = r#"export LC_ALL=C; vmstat 1 2 | awk 'END{printf "CPU %d%%\n", 100-$15}'; free -b | awk '/^Mem:/{printf "内存 %d%% · %.0fG\n", $3*100/$2, $2/1073741824}'; df -h / | awk 'NR==2{printf "存储 %s · %s\n", $5, $2}'; m=0; for z in /sys/class/thermal/thermal_zone*/temp; do v=$(cat "$z" 2>/dev/null) && [ "$v" -gt "$m" ] 2>/dev/null && m=$v; done; [ "$m" -gt 0 ] 2>/dev/null && printf '温度 %d°C\n' $((m/1000)); command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits | head -1 | awk -F', ' '{if ($2 ~ /^\[/) printf "GPU %s%% · %s°C\n", $1, $4; else printf "GPU %s%% · %s/%s MiB · %s°C\n", $1, $2, $3, $4}'; true"#;
 
 fn parse_rows(out: &[u8]) -> Option<Vec<Row>> {
     let mut rows = vec![];

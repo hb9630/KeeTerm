@@ -38,10 +38,17 @@ function diskColor(pct: number): string {
   return "text-[#f85149]";
 }
 
+/** 温度分档:<60 绿、60-75 黄、≥75 红 */
+function tempColor(c: number): string {
+  if (c < 60) return "text-[#3fb950]";
+  if (c < 75) return "text-[#d29922]";
+  return "text-[#f85149]";
+}
+
 function machineRows(src: HostStat) {
   const rows = src.rows || [];
   if (!src.online) {
-    const ks = [...Array.from({ length: rows.filter((r) => /^GPU/.test(r.k)).length }, () => "GPU"), "存储"];
+    const ks = [...Array.from({ length: rows.filter((r) => /^GPU/.test(r.k)).length }, () => "GPU"), "存储", "温度"];
     return ks.map((kk, i) => (
       <div key={`${kk}-${i}`} className="flex justify-between gap-2.5 py-px text-[13px] text-muted-foreground/60">
         <b className="font-normal">{kk}</b><span>–</span>
@@ -49,14 +56,16 @@ function machineRows(src: HostStat) {
     ));
   }
   return rows
-    .filter((r) => /^GPU/.test(r.k) || r.k === "存储")
+    .filter((r) => /^GPU/.test(r.k) || r.k === "存储" || r.k === "温度")
     .map((r, i) => {
       const mm = r.v.match(/^(\d+)%(.*)$/);
+      const tc = r.v.match(/^(\d+)°C$/);
       return (
         <div key={`${r.k}-${i}`} className="flex justify-between gap-2.5 py-px text-[13px]">
           <b className="font-normal">{r.k}</b>
           <span className="overflow-hidden text-ellipsis whitespace-nowrap">
-            {mm ? (<><span className={/^GPU/.test(r.k) ? utilColor(+mm[1]) : diskColor(+mm[1])}>{mm[1]}%</span>{mm[2]}</>) : r.v}
+            {tc ? <span className={tempColor(+tc[1])}>{r.v}</span>
+              : mm ? (<><span className={/^GPU/.test(r.k) ? utilColor(+mm[1]) : diskColor(+mm[1])}>{mm[1]}%</span>{mm[2]}</>) : r.v}
           </span>
         </div>
       );
@@ -324,6 +333,8 @@ function MiniRail({ hosts, probes, items }: { hosts: Hosts | null; probes: Probe
         const mem = rows.find((x) => x.k === "内存");
         const gpu = rows.find((x) => /^GPU/.test(x.k));
         const vm = online && gpu ? vmemPct(gpu.v) : null;
+        const tmp = rows.find((x) => x.k === "温度");
+        const tmpC = tmp ? /^(\d+)°C$/.exec(tmp.v) : null;
         return (
           <div key={k} className="flex w-full flex-col items-center gap-2.5">
             {k !== items[0] && <span className="w-6 border-t border-border/60" aria-hidden />}
@@ -332,6 +343,12 @@ function MiniRail({ hosts, probes, items }: { hosts: Hosts | null; probes: Probe
             {mem && cellOf("内存", mem.v)}
             {gpu && cellOf("GPU", gpu.v)}
             {vm != null && cellOf("显存", undefined, vm)}
+            {tmpC && (
+              <div title={title} className="flex flex-col items-center leading-none">
+                <span className="text-[9px] text-muted-foreground">温度</span>
+                <span className={cn("text-base font-semibold tabular-nums", online ? tempColor(+tmpC[1]) : "text-muted-foreground")}>{tmpC[1]}°</span>
+              </div>
+            )}
           </div>
         );
       })}
