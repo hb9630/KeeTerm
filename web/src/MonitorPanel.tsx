@@ -168,24 +168,6 @@ function flattenJson(v: unknown, prefix: string, out: { k: string; v: string }[]
 const toneColor = (t?: string) =>
   t === "danger" ? "text-[#f85149]" : t === "warn" ? "text-[#d29922]" : t === "ok" ? "text-[#3fb950]" : undefined;
 
-function ProbeSpark({ hist }: { hist?: number[] }) {
-  if (!hist || hist.length < 3) return (
-    <svg width={84} height={18} className="shrink-0 self-center">
-      <title>暂无曲线数据(value/bar.pct 采点)</title>
-      <line x1="0" y1="9" x2="84" y2="9" stroke="hsl(var(--secondary))" strokeWidth="1.4" strokeDasharray="3 3" />
-    </svg>
-  );
-  const w = 84, h = 18;
-  const max = Math.max(...hist, 1e-9);
-  const pts = hist.map((v, i) => `${((i / (hist.length - 1)) * w).toFixed(1)},${(h - (v / max) * h).toFixed(1)}`).join(" ");
-  return (
-    <svg width={w} height={h} className="shrink-0 self-center">
-      <title>{`近 2h(${hist.length} 点):峰值 ${max.toFixed(1)} / 最新 ${hist[hist.length - 1].toFixed(1)}`}</title>
-      <polyline points={pts} fill="none" stroke="#3fb950" strokeWidth="1.4" />
-    </svg>
-  );
-}
-
 const isRawProbe = (p: Probe) => !!p.data && !(p.data as Record<string, unknown>).rows;
 
 /** 探针协议:高亮项(框架定规则,被监控端按协议输出即可)。
@@ -247,7 +229,6 @@ function ProbeCard({ p }: { p: Probe }) {
         {bar && <span className="ml-auto text-base font-semibold leading-none tabular-nums">{Math.round(bar.pct)}%</span>}
         {!bar && typeof d.sum === "string" && <span className="ml-auto text-[13px] font-semibold leading-none tabular-nums">{d.sum}</span>}
       </div>
-      <div className="flex items-center gap-2"><ProbeSpark hist={p.hist} /></div>
       <div className="text-[13px]">
         {!p.online && <div className="flex justify-between gap-2.5 py-px text-muted-foreground/60"><b className="font-normal">状态</b><span>–</span></div>}
         {p.online && rows.map((r, i) => (
@@ -452,7 +433,7 @@ export default function MonitorAside({ mode, onMode }: { mode: MonMode; onMode: 
     return () => { document.body.style.userSelect = ""; document.body.style.cursor = ""; };
   }, [wDragging]);
   const [data, setData] = useState<{ hosts: Hosts; probes: Probe[] } | null>(null);
-  const load = () => api<{ hosts: Hosts; probes: Probe[] }>("/api/t/mon")
+  const load = () => api<{ hosts: Hosts; probes: Probe[] }>("api/t/mon")
     .then(setData).catch(() => {});
   useEffect(() => {
     load();
@@ -467,16 +448,16 @@ export default function MonitorAside({ mode, onMode }: { mode: MonMode; onMode: 
   const [cfg, setCfg] = useState<{ hosts: string[]; probes: { name: string; url: string }[] }>({ hosts: [], probes: [] });
   const [targetNames, setTargetNames] = useState<string[]>([]);
   const openCfg = () => {
-    api<{ hosts: string[]; probes: { name: string; url: string }[] }>("/api/t/mon/cfg")
+    api<{ hosts: string[]; probes: { name: string; url: string }[] }>("api/t/mon/cfg")
       .then(c => setCfg({ hosts: c.hosts || [], probes: (c.probes || []).map(p => ({ name: p.name, url: p.url })) }))
       .catch(() => toast("读配置失败", true));
-    api<{ targets: { name: string }[] }>("/api/t/targets")
+    api<{ targets: { name: string }[] }>("api/t/targets")
       .then(r => setTargetNames((r.targets || []).map((t: any) => t.name))).catch(() => {});
     setCfgOpen(true);
   };
   const saveCfg = () => {
     const names = cfg.hosts.map(h => h.trim()).filter(Boolean);
-    api("/api/t/mon/cfg", { method: "POST", body: JSON.stringify(cfg) })
+    api("api/t/mon/cfg", { method: "POST", body: JSON.stringify(cfg) })
       .then(() => {
         toast(t("已保存"));
         setCfgOpen(false);

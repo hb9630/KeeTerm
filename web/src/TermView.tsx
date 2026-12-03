@@ -109,7 +109,10 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
     let pingedAt = 0;   // 最后一次发流量时刻:活动即时补 ping 用
     const sendSize = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cols: term.cols, rows: term.rows })); };
     const connect = () => {
-      ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${wsPath}`);
+      // 相对 wsPath(如 "api/t/ws?...")按当前页面目录解析:
+      // 页面 /w/{cid}/term/ → ws:///w/{cid}/term/api/t/ws?...(独立部署根路径下同样成立)
+      const wsBase = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.replace(/[^/]*$/, "")}`;
+      ws = new WebSocket(wsBase + wsPath);
       ws.binaryType = "arraybuffer";
       ws.onopen = () => { alive = true; setBooting(false); sendSize(); term.focus();
         setTimeout(() => sendSizeRef.current?.(), 250); };   // 布局/字体就绪后补发:tmux 建会话尺寸才对

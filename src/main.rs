@@ -22,6 +22,8 @@ use std::sync::{Arc, OnceLock};
 
 static AUTH: OnceLock<Arc<auth::Auth>> = OnceLock::new();
 static REGK: OnceLock<Arc<targets::Registry>> = OnceLock::new();
+/// 主机存活统一探测:后端周期探测一次、全客户端共享(取代每浏览器各自逐台 ping)。name → (ok, 探测时刻)
+static ALIVE: OnceLock<Arc<std::sync::RwLock<std::collections::HashMap<String, (bool, std::time::Instant)>>>> = OnceLock::new();
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -301,6 +303,34 @@ async fn mon_cfg_post(headers: HeaderMap, Json(body): Json<monitor::CfgIn>) -> R
 }
 
 // ---------- 可达性探测 ----------
+/// 存活探测循环:并发探测全部目标(单台慢/挂不拖累其它),新增主机下一轮自动纳入
+async fn alive_loop(reg: Arc<targets::Registry>) {
+    let cache = ALIVE.get().expect("alive init").clone();
+    loop {
+        let mut jobs = Vec::new();
+        for t in reg.list() {
+            let (reg, cache, name) = (reg.clone(), cache.clone(), t.name);
+            jobs.push(async move {
+                let ok = match reg.resolve(&name) { Some(e) => exec::probe(&e).await, None => false };
+                cache.write().unwrap().insert(name, (ok, std::time::Instant::now()));
+            });
+        }
+        futures_util::future::join_all(jobs).await;
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+}
+
+/// 批量读存活缓存:前端一个请求拿全部主机状态,不再逐台 ping
+async fn status_all(headers: HeaderMap) -> Response {
+    let auth = AUTH.get().expect("auth init");
+    if !auth.check(&headers) { return StatusCode::UNAUTHORIZED.into_response(); }
+    let c = ALIVE.get().expect("alive init").read().unwrap();
+    let probes = c.iter()
+        .map(|(n, (ok, at))| (n.clone(), serde_json::json!({ "ok": ok, "age": at.elapsed().as_secs() })))
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    Json(serde_json::json!({ "probes": probes })).into_response()
+}
+
 async fn target_ping(
     State((reg, auth)): State<Shared>,
     headers: HeaderMap,
@@ -412,6 +442,8 @@ async fn main() -> Result<()> {
     let auth = Arc::new(auth::Auth::new(args.auth, args.auth_file));
     let _ = AUTH.set(auth.clone());
     let _ = monitor::MON.set(monitor::start(reg.clone()));
+    let _ = ALIVE.set(Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())));
+    tokio::spawn(alive_loop(reg.clone()));
     let _ = REGK.set(reg.clone());
     let shared: Shared = (reg.clone(), auth.clone());
 
@@ -420,6 +452,7 @@ async fn main() -> Result<()> {
         .route("/api/auth/login", post(auth_login))
         .route("/api/t/targets", get(targets_list).post(targets_upsert))
         .route("/api/t/targets/{name}", delete(targets_remove))
+        .route("/api/t/status", get(status_all))
         .route("/api/t/mon", get(mon_data))
         .route("/api/t/mon/cfg", get(mon_cfg_get).post(mon_cfg_post))
         .route("/api/t/mon/add", post(mon_add))

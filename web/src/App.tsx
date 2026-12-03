@@ -200,8 +200,8 @@ export default function App() {
     setSshCfg({ home: "", text: "", loading: true });
     (async () => {
       try {
-        const h = await api<{ home: string }>("/api/t/target/local/fs/home");
-        const r = await fetch(`/api/t/target/local/fs/download?path=${encodeURIComponent(h.home + "/.ssh/config")}`);
+        const h = await api<{ home: string }>("api/t/target/local/fs/home");
+        const r = await fetch(`api/t/target/local/fs/download?path=${encodeURIComponent(h.home + "/.ssh/config")}`);
         setSshCfg({ home: h.home || "", text: r.ok ? await r.text() : "", loading: false });
       } catch (e) { toast(e instanceof Error ? e.message : String(e), true); setSshCfg(null); }
     })();
@@ -209,7 +209,7 @@ export default function App() {
   const saveSshCfg = () => {
     if (!sshCfg) return;
     const content = sshCfg.text;
-    api("/api/t/target/local/fs/save", { method: "POST", body: JSON.stringify({ path: sshCfg.home + "/.ssh/config", content }) })
+    api("api/t/target/local/fs/save", { method: "POST", body: JSON.stringify({ path: sshCfg.home + "/.ssh/config", content }) })
       .then(() => { toast("已保存,主机列表已刷新"); loadTargets(); })
       .catch(e => toast(e instanceof Error ? e.message : String(e), true));
   };
@@ -247,7 +247,7 @@ export default function App() {
     if (pOpen[name]) { setPOpen(o => { const n = { ...o }; delete n[name]; return n; }); return; }
     setPOpen(o => ({ ...o, [name]: "loading" }));
     try {
-      const r = await api<{ engine?: string; containers: Ctn[] }>(`/api/t/target/${encodeURIComponent(name)}/containers`);
+      const r = await api<{ engine?: string; containers: Ctn[] }>(`api/t/target/${encodeURIComponent(name)}/containers`);
       setPOpen(o => ({ ...o, [name]: { engine: r.engine || "", list: r.containers } }));
     } catch (e) {
       setPOpen(o => { const n = { ...o }; delete n[name]; return n; });
@@ -267,27 +267,31 @@ export default function App() {
   const setSideW = (_n: number) => { /* 左栏已撤 */ };
 
   const loadTargets = async () => {
-    try { setTargets((await api<{ targets: Target[] }>("/api/t/targets")).targets); }
+    try { setTargets((await api<{ targets: Target[] }>("api/t/targets")).targets); }
     catch (e) { toast(e instanceof Error ? e.message : String(e), true); setTargets([]); }
   };
   useEffect(() => { loadTargets(); }, []);
 
-  // 主机在线状态:加载后探测一次,之后每 60s 轮询(local 恒在线)
+  // 主机在线状态:后端统一探测(30s 一轮全部主机,多客户端共享),前端只读缓存;
+  // 拉取失败沿用上次结果不清灰——探测是后端的事,浏览器网络抖动不该把状态抹掉
   const [alive, setAlive] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (!targets) return;
-    const probe = () => targets.forEach(t => {
-      api<{ ok: boolean }>(`/api/t/target/${encodeURIComponent(t.name)}/ping`)
-        .then(r => setAlive(a => ({ ...a, [t.name]: !!r.ok })))
-        .catch(() => setAlive(a => ({ ...a, [t.name]: false })));
-    });
+    const probe = () => api<{ probes: Record<string, { ok: boolean }> }>("api/t/status")
+      .then(r => setAlive(a => {
+        const n = { ...a };
+        for (const [k, v] of Object.entries(r.probes)) n[k] = !!v.ok;
+        return n;
+      }))
+      .catch(() => {});
     probe();
     const tm = setInterval(probe, 60_000);
     return () => clearInterval(tm);
   }, [targets]);
 
-  // 恢复 tab 集
+  // 恢复 tab 集;无历史(首次进入)默认打开 local 终端
   useEffect(() => {
+    let restored = false;
     try {
       const saved = JSON.parse(localStorage.getItem("tg_tabs") || "null");
       if (saved?.tabs?.length) {
@@ -295,8 +299,10 @@ export default function App() {
         const tabs = (saved.tabs as Tab[]).map(t => t.root ? { ...t, root: reidTree(t.root) } : t);
         setTabs(tabs);
         setActive(saved.active ?? tkey(tabs[0]));
+        restored = true;
       }
     } catch { /* */ }
+    if (!restored) openTab({ target: "local" });
   }, []);
   useEffect(() => {
     if (tabs.length) localStorage.setItem("tg_tabs", JSON.stringify({ tabs, active }));
@@ -498,8 +504,8 @@ export default function App() {
     e.preventDefault();
     setCtx({ x: e.clientX, y: e.clientY, t, ctn, sessions: "loading" });
     const base = ctn
-      ? `/api/t/target/${encodeURIComponent(t.name)}/tmux?ctn=${encodeURIComponent(ctn)}${engOf(t.name) ? `&engine=${engOf(t.name)}` : ""}`
-      : `/api/t/target/${encodeURIComponent(t.name)}/tmux`;
+      ? `api/t/target/${encodeURIComponent(t.name)}/tmux?ctn=${encodeURIComponent(ctn)}${engOf(t.name) ? `&engine=${engOf(t.name)}` : ""}`
+      : `api/t/target/${encodeURIComponent(t.name)}/tmux`;
     try {
       const r = await api<{ sessions: string[] }>(base);
       setCtx(c => c && c.t.name === t.name && c.ctn === ctn ? { ...c, sessions: r.sessions || [] } : c);
@@ -511,7 +517,7 @@ export default function App() {
     treeLoading.current.add(name);
     setOpen(o => ({ ...o, [name]: "loading" }));
     try {
-      const r = await api<{ engine?: string; containers: Ctn[] }>(`/api/t/target/${encodeURIComponent(name)}/containers`);
+      const r = await api<{ engine?: string; containers: Ctn[] }>(`api/t/target/${encodeURIComponent(name)}/containers`);
       setOpen(o => ({ ...o, [name]: { engine: r.engine || "", list: r.containers } }));
       persistOpen(s => { s[name] = r.engine || ""; });
     } catch (e) {
@@ -536,8 +542,8 @@ export default function App() {
   const killSess = async (t: Target, ctn: string | undefined, sess: string) => {
     const eng = ctn ? engOf(t.name) : "";
     const url = ctn
-      ? `/api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}&ctn=${encodeURIComponent(ctn)}${eng ? `&engine=${eng}` : ""}`
-      : `/api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}`;
+      ? `api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}&ctn=${encodeURIComponent(ctn)}${eng ? `&engine=${eng}` : ""}`
+      : `api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}`;
     try {
       await api(url, { method: "POST" });
       setCtx(c => c && c.t.name === t.name && c.ctn === ctn && Array.isArray(c.sessions)
@@ -556,13 +562,13 @@ export default function App() {
       addr = r.addr; port = r.port || ""; user = r.user || "";
     }
     try {
-      await api("/api/t/targets", { method: "POST", body: JSON.stringify({ name: edit.name, addr, port, user, note: edit.note }) });
+      await api("api/t/targets", { method: "POST", body: JSON.stringify({ name: edit.name, addr, port, user, note: edit.note }) });
       toast(t("已保存")); setEdit(null); loadTargets();
     } catch (e) { toast(e instanceof Error ? e.message : String(e), true); }
   };
   const delTarget = async (t: Target) => {
     if (!confirm(`删除目标「${t.name}」?(仅删除本工具的配置条目,不动 ~/.ssh/config)`)) return;
-    try { await api(`/api/t/targets/${encodeURIComponent(t.name)}`, { method: "DELETE" }); toast("已删除"); loadTargets(); }
+    try { await api(`api/t/targets/${encodeURIComponent(t.name)}`, { method: "DELETE" }); toast("已删除"); loadTargets(); }
     catch (e) { toast(e instanceof Error ? e.message : String(e), true); }
   };
 
@@ -1043,8 +1049,8 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }
   // apiBase 必须纯路径(Explorer 拼 ?path):engine 并进 ctn 段(ctn@engine),不走 query
   const ctnSeg = ctn ? `${ctn}${engine ? `@${engine}` : ""}` : "";
   const fsPath = ctnSeg
-    ? `/api/t/target/${enc(target)}/ctn/${enc(ctnSeg)}/fs`
-    : `/api/t/target/${enc(target)}/fs`;
+    ? `api/t/target/${enc(target)}/ctn/${enc(ctnSeg)}/fs`
+    : `api/t/target/${enc(target)}/fs`;
   const base = fsPath;
 
   useEffect(() => { if (!started || root != null) return; (async () => {
@@ -1055,7 +1061,7 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }
     } catch { setRoot("/"); }
   })(); }, [started, fsPath]);
 
-  const wsPath = `/api/t/ws?target=${enc(target)}`
+  const wsPath = `api/t/ws?target=${enc(target)}`
     + (ctn ? `&ctn=${enc(ctn)}${engine ? `&engine=${enc(engine)}` : ""}` : "")
     + (session ? `&session=${enc(session)}` : "");
   const canTree = !ctn || true;   // 容器也有文件树(exec 通道);Windows local 由后端报错提示

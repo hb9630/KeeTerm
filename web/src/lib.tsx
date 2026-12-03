@@ -6,9 +6,11 @@ export function cn(...parts: (string | false | null | undefined)[]) {
 }
 
 export async function api<T = unknown>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
+  // 相对当前页面目录:平台以 /w/{cid}/term/ 子路径反代,根绝对 "/api/..." 会丢前缀打到门户
+  const rel = url.startsWith("/") ? url.slice(1) : url;
+  const r = await fetch(rel, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
   if (r.status === 401) {
-    location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+    location.href = "./login?next=" + encodeURIComponent(location.pathname + location.search);
     throw new Error("未登录");
   }
   if (!r.ok) {
