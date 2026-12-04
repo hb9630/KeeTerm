@@ -298,7 +298,8 @@ export default function App() {
         // 面板树整体重赋 id:净化历史脏数据(旧计数器 bug 留下的重复 id=焦点/遮罩同时命中两块)
         const tabs = (saved.tabs as Tab[]).map(t => t.root ? { ...t, root: reidTree(t.root) } : t);
         setTabs(tabs);
-        setActive(saved.active ?? tkey(tabs[0]));
+        // active 失配兜底(退化改键等历史数据):指向不存在的 tab 会全员不可见不连接
+        setActive(saved.active && tabs.some(t => tkey(t) === saved.active) ? saved.active : tkey(tabs[0]));
         restored = true;
       }
     } catch { /* */ }
@@ -361,10 +362,13 @@ export default function App() {
     const rest = removePane(cur.root, paneId);
     if (!rest) { closeTab(k); return; }
     if (rest.leaf) {
-      // 退化为单面板:连接参数回到 tab 本体
-      setTabs(ts => ts.map(t => tkey(t) === k
-        ? { ...t, target: rest.conn.target, ctn: rest.conn.ctn, engine: rest.conn.engine, session: rest.conn.session, root: undefined }
-        : t));
+      // 退化为单面板:连接参数回到 tab 本体(tkey 随之漂移,active/paneFocus 必须同步,
+      // 否则激活键指向旧键=tab 假死不连接;shell 面板顶掉 tmux 时 inst 语义已无,清掉)
+      const nt: Tab = { ...cur, target: rest.conn.target, ctn: rest.conn.ctn, engine: rest.conn.engine,
+        session: rest.conn.session, root: undefined, inst: rest.conn.session ? undefined : cur.inst };
+      setTabs(ts => ts.map(t => tkey(t) === k ? nt : t));
+      if (active === k) setActive(tkey(nt));
+      setPaneFocus(f => { const n = { ...f }; delete n[k]; return n; });
     } else {
       setTabs(ts => ts.map(t => tkey(t) === k ? { ...t, root: rest } : t));
       setPaneFocus(f => ({ ...f, [k]: firstLeaf(rest).id }));
