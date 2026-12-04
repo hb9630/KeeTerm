@@ -59,6 +59,21 @@ pub fn mon_path() -> std::path::PathBuf {
     dirs::config_dir().unwrap_or_default().join("keeterm").join("mon.toml")
 }
 
+/// 落盘 host/probe 表:先建父目录(首启 ~/.config/keeterm 不存在,写会 ENOENT → 前端 400)
+fn mon_write(hosts: &[MonHost], probes: &[MonProbe]) -> Result<(), String> {
+    #[derive(serde::Serialize)]
+    struct File<'a> {
+        host: &'a [MonHost],
+        probe: &'a [MonProbe],
+    }
+    let path = mon_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("建配置目录失败:{e}"))?;
+    }
+    std::fs::write(&path, toml::to_string_pretty(&File { host: hosts, probe: probes }).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
 fn load() -> MonFile {
     std::fs::read_to_string(mon_path())
         .ok()
@@ -240,13 +255,7 @@ pub fn cfg_save(body: &CfgIn) -> Result<(), String> {
         }
         probes.push(MonProbe { name: n.into(), url: u.into() });
     }
-    #[derive(serde::Serialize)]
-    struct File<'a> {
-        host: &'a [MonHost],
-        probe: &'a [MonProbe],
-    }
-    std::fs::write(mon_path(), toml::to_string_pretty(&File { host: &hosts, probe: &probes }).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    mon_write(&hosts, &probes)
 }
 
 /// 增量添加(agent 快捷入口 POST /api/t/mon/add):与既有配置合并去重
@@ -277,13 +286,7 @@ pub fn cfg_add(body: &CfgIn) -> Result<usize, String> {
         cur.probes.push(MonProbe { name: n.into(), url: u.into() });
         added += 1;
     }
-    #[derive(serde::Serialize)]
-    struct File<'a> {
-        host: &'a [MonHost],
-        probe: &'a [MonProbe],
-    }
-    std::fs::write(mon_path(), toml::to_string_pretty(&File { host: &cur.hosts, probe: &cur.probes }).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    mon_write(&cur.hosts, &cur.probes)?;
     Ok(added)
 }
 
@@ -294,13 +297,7 @@ pub fn cfg_del(hosts: &[String], probes: &[String]) -> Result<usize, String> {
     cur.hosts.retain(|h| !hosts.iter().any(|x| x.trim() == h.name));
     cur.probes.retain(|p| !probes.iter().any(|u| u.trim() == p.url));
     let removed = before - cur.hosts.len() - cur.probes.len();
-    #[derive(serde::Serialize)]
-    struct File<'a> {
-        host: &'a [MonHost],
-        probe: &'a [MonProbe],
-    }
-    std::fs::write(mon_path(), toml::to_string_pretty(&File { host: &cur.hosts, probe: &cur.probes }).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    mon_write(&cur.hosts, &cur.probes)?;
     Ok(removed)
 }
 

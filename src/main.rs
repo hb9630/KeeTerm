@@ -201,7 +201,7 @@ async fn mon_add(headers: HeaderMap, Json(body): Json<monitor::CfgIn>) -> Respon
             }
             Json(serde_json::json!({ "ok": true, "added": n })).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "detail": e }))).into_response(),
     }
 }
 
@@ -222,7 +222,7 @@ async fn mon_del(headers: HeaderMap, Json(body): Json<MonDelIn>) -> Response {
             }
             Json(serde_json::json!({ "ok": true, "removed": n })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "detail": e }))).into_response(),
     }
 }
 
@@ -255,7 +255,7 @@ async fn host_op(State((reg, auth)): State<Shared>, headers: HeaderMap, Json(b):
             let user = if b.user.trim().is_empty() { "root".to_string() } else { b.user.trim().to_string() };
             let port = if b.port == 0 { 22 } else { b.port };
             if let Err(e) = reg.ssh_config_add(&name, &b.addr, port, &user, &b.note) {
-                return (StatusCode::BAD_REQUEST, e).into_response();
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "detail": e }))).into_response();
             }
             let mut mon_added = 0;
             if b.monitor {
@@ -296,7 +296,7 @@ async fn mon_cfg_post(headers: HeaderMap, Json(body): Json<monitor::CfgIn>) -> R
             }
             Json(serde_json::json!({ "ok": true })).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "detail": e }))).into_response(),
     }
 }
 
