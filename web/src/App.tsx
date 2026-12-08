@@ -1210,7 +1210,28 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, onSeen
   }, [pvCtx]);
 
   // 简易编辑器:文本/md 可切编辑态(草稿存 tab 项上),保存=整文件写回
-  const startEdit = (t: PvTab) => setPvTabs(ts => ts.map(x => x.path === t.path ? { ...x, edit: x.text ?? "" } : x));
+  // 进编辑先探一次 stat:缓存 text 可能陈旧(后台面板/浏览器后台不轮询,变化也可能没到 5s 窗口),
+  // 签名变了(或还没内容)先拉最新再立草稿并立新基线;探不到/拉不动退回缓存,不阻塞编辑
+  const startEdit = (t: PvTab) => {
+    (async () => {
+      let text: string | null = null, sig: string | undefined;
+      try {
+        const st = await api<{ stats: Record<string, { m: number; s: number }> }>(`${fsPath}/stat`,
+          { method: "POST", body: JSON.stringify({ paths: [t.path] }) });
+        const e = st.stats?.[t.path];
+        sig = e ? `${e.m}|${e.s}` : undefined;
+        if (!e || sig !== t.sig || t.text == null) {
+          const r = await fetch(`${fsPath}/download?path=${enc(t.path)}`);
+          if (!r.ok) throw new Error(String(r.status));
+          text = await r.blob().slice(0, 512 * 1024).text();
+        }
+      } catch { text = null; }
+      // 基线只在拉到新内容时同源更新(text=null 时不动 sig——期间轮询可能已重拉并立了新基线)
+      setPvTabs(ts => ts.map(x => x.path === t.path
+        ? { ...x, ...(text != null ? { text, edit: text, ...(sig && sig !== x.sig ? { sig } : {}) } : { edit: x.text ?? "" }) }
+        : x));
+    })();
+  };
   const stopEdit = (t: PvTab) => {
     if (t.edit !== t.text && !confirm("放弃未保存的修改?")) return;
     setPvTabs(ts => ts.map(x => x.path === t.path ? { ...x, edit: undefined } : x));
@@ -1221,6 +1242,11 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, onSeen
     const content = tb.edit;
     (async () => {
       try {
+        // 保存前校验:进编辑后文件被外部改过(签名≠草稿基线)先确认再覆盖,防静默丢更新
+        const st = await api<{ stats: Record<string, { m: number; s: number }> }>(`${fsPath}/stat`,
+          { method: "POST", body: JSON.stringify({ paths: [tb.path] }) });
+        const se = st.stats?.[tb.path];
+        if (se && tb.sig && `${se.m}|${se.s}` !== tb.sig && !confirm("文件已被外部修改,仍覆盖保存?")) return;
         await api(`${fsPath}/save`, { method: "POST", body: JSON.stringify({ path: tb.path, content }) });
         setPvTabs(ts => ts.map(x => x.path === tb.path ? { ...x, text: content } : x));
         toast(t("已保存"));
