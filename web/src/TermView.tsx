@@ -53,7 +53,7 @@ function loadTermPrefs(): { fontSize: number; theme: TermThemeKey } {
   } catch { return { fontSize: 16, theme: "dark" }; }
 }
 
-export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy, onIdle, onWake }: { wsPath: string; uiOffset?: number; active?: boolean; onClose?: () => void; onBusy?: () => void; onIdle?: () => void; onWake?: () => void }) {
+export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy, onIdle, onWake, onSeen }: { wsPath: string; uiOffset?: number; active?: boolean; onClose?: () => void; onBusy?: () => void; onIdle?: () => void; onWake?: () => void; onSeen?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -62,7 +62,8 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
   const busyRef = useRef(onBusy);
   const idleRef = useRef(onIdle);
   const wakeRef = useRef(onWake);
-  useEffect(() => { busyRef.current = onBusy; idleRef.current = onIdle; wakeRef.current = onWake; });
+  const seenRef = useRef(onSeen);
+  useEffect(() => { busyRef.current = onBusy; idleRef.current = onIdle; wakeRef.current = onWake; seenRef.current = onSeen; });
   // 移动端支持:触屏检测/粘滞 Ctrl/键条发送口
   const isTouch = useMemo(() => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches, []);
   const [ctrl, setCtrl] = useState(false);
@@ -106,6 +107,7 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
     let ws: WebSocket | null = null, alive = false, dead = false, retry: ReturnType<typeof setTimeout> | undefined;
     let idleT: ReturnType<typeof setTimeout> | undefined;   // 静默检测:输出停止 4s 后报 idle(呼吸)
     let wakeT: ReturnType<typeof setTimeout> | undefined;   // 呼吸延迟隐:新输出后 2s 隐呼吸(防抖动闪烁)
+    let accB = 0, accT: ReturnType<typeof setTimeout> | undefined;   // 未读活动累计:2s 窗口攒够 1KB 才标(滤一次性/周期性微重绘)
     let pingedAt = 0;   // 最后一次发流量时刻:活动即时补 ping 用
     const sendSize = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cols: term.cols, rows: term.rows })); };
     const connect = () => {
@@ -131,16 +133,23 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
           const buf = new Uint8Array(ev.data);
           term.write(buf);
           // tab 状态标:转圈=输出过即保持;静默 4s=呼吸(等确认);新输出 2s 后隐呼吸(转圈不停)。
-          // 微输出(<128B,tmux 状态栏时钟每分钟重绘之类)不算未读——看过无新消息的 tab 不亮
-          if (buf.length >= 128 && !activeRef.current) {
-            busyRef.current?.();
-            if (idleT) clearTimeout(idleT);
-            idleT = setTimeout(() => {
+          // 微重绘不算未读:单帧 128B 门槛挡不住 Claude Code 回复完的收尾重绘(清 spinner/状态行,
+          // 数百字节一次性)与 tmux 状态栏整条刷新——看完无新内容的 tab 又假红。改 2s 窗口累计 ≥1KB
+          // 才标:一次性/周期性重绘过不了线,流式真输出轻松过线
+          if (!activeRef.current) {
+            accB += buf.length;
+            if (!accT) accT = setTimeout(() => { accB = 0; accT = undefined; }, 2000);
+            if (accB >= 1024) {
+              accB = 0; if (accT) { clearTimeout(accT); accT = undefined; }
+              busyRef.current?.();
+              if (idleT) clearTimeout(idleT);
+              idleT = setTimeout(() => {
+                if (wakeT) clearTimeout(wakeT);
+                if (!activeRef.current) idleRef.current?.();
+              }, 4000);
               if (wakeT) clearTimeout(wakeT);
-              if (!activeRef.current) idleRef.current?.();
-            }, 4000);
-            if (wakeT) clearTimeout(wakeT);
-            wakeT = setTimeout(() => { if (!activeRef.current) wakeRef.current?.(); }, 2000);
+              wakeT = setTimeout(() => { if (!activeRef.current) wakeRef.current?.(); }, 2000);
+            }
           }
         }
       };
@@ -202,7 +211,7 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
       navigator.clipboard?.readText().then(t => { if (t) term.paste(t); }).catch(() => {});
     };
     connect();
-    return () => { termRef.current = null; if (retry) clearTimeout(retry); if (idleT) clearTimeout(idleT); if (wakeT) clearTimeout(wakeT); clearInterval(pingT); host.removeEventListener("mousedown", onMouse); host.removeEventListener("mousemove", onMouse); ws?.close(); ro.disconnect(); window.removeEventListener("resize", refit); host.oncontextmenu = null; term.dispose(); };
+    return () => { termRef.current = null; if (retry) clearTimeout(retry); if (idleT) clearTimeout(idleT); if (wakeT) clearTimeout(wakeT); if (accT) clearTimeout(accT); clearInterval(pingT); host.removeEventListener("mousedown", onMouse); host.removeEventListener("mousemove", onMouse); ws?.close(); ro.disconnect(); window.removeEventListener("resize", refit); host.oncontextmenu = null; term.dispose(); };
   }, [wsPath]);
 
   // 触屏滚动:xterm 视口不吃 touch 手势,手动转发 scrollLines(拖动=回滚看历史,松手留在原地)
@@ -227,6 +236,7 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
   // 且 onResize 只在尺寸真变时发 sendSize(tmux 可能仍持旧尺寸),故每次都手动补一拍
   useEffect(() => {
     if (!active) return;
+    seenRef.current?.();   // 激活=用户看过:清 tab 状态标(已读),无新输出不再亮
     const kicks = [30, 250].map(ms => setTimeout(() => {
       const el = ref.current, f = fitRef.current;
       if (el && f && el.clientWidth && el.clientHeight) { f.fit(); sendSizeRef.current?.(); }

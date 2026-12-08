@@ -1,8 +1,8 @@
 /* KeeTerm 工作台:左栏(目标树=local+ssh config+toml 条目,容器挂主机下,CRUD,可缩起)
    → 右键连接(SSH / tmux 会话 / 容器登入)→ tab 条 + 三栏(终端|预览|文件树最右)。
    纯小工具:目标即 ~/.ssh/config(VSCode Remote 哲学),targets.toml 只存增强项。 */
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { api, cn, toast } from "./lib";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, cn, toast, fileFs, pvSplit } from "./lib";
 import { curLang, switchLang, t } from "./i18n";
 import { TermView } from "./TermView";
 import Explorer from "./Explorer";
@@ -385,6 +385,7 @@ export default function App() {
   const markBusy = (k: string) => setLive(s => s[k]?.busy ? s : { ...s, [k]: { ...s[k], busy: true } });   // 判重:高频输出不重渲染
   const markIdle = (k: string) => setLive(s => s[k]?.idle ? s : { ...s, [k]: { ...s[k], idle: true } });
   const markWake = (k: string) => setLive(s => s[k]?.idle ? { ...s, [k]: { ...s[k], idle: false } } : s);
+  const markSeen = (k: string) => setLive(s => (s[k]?.busy || s[k]?.idle) ? { ...s, [k]: { busy: false, idle: false } } : s);   // 用户切看=已读:清状态标,之后新输出再重新标
   useEffect(() => {
     if (!active) return;
     setLive(s => active in s ? Object.fromEntries(Object.entries(s).filter(([x]) => x !== active)) : s);
@@ -827,9 +828,9 @@ export default function App() {
                 onFocus={id => setPaneFocus(f => ({ ...f, [tkey(t)]: id }))}
                 onClosePane={id => closePane(tkey(t), id)}
                 onRatio={(sid, r) => setTabs(ts => ts.map(x => tkey(x) === tkey(t) ? { ...x, root: setRatioAt(x.root!, sid, r) } : x))}
-                onPaneBusy={() => markBusy(tkey(t))} onPaneIdle={() => markIdle(tkey(t))} onPaneWake={() => markWake(tkey(t))} />
+                onPaneBusy={() => markBusy(tkey(t))} onPaneIdle={() => markIdle(tkey(t))} onPaneWake={() => markWake(tkey(t))} onPaneSeen={() => markSeen(tkey(t))} />
             : <TermTab key={tkey(t)} conn={t} keyId={tkey(t)} visible={active === tkey(t)} onClose={() => closeTab(tkey(t))}
-                onBusy={() => markBusy(tkey(t))} onIdle={() => markIdle(tkey(t))} onWake={() => markWake(tkey(t))} />)}
+                onBusy={() => markBusy(tkey(t))} onIdle={() => markIdle(tkey(t))} onWake={() => markWake(tkey(t))} onSeen={() => markSeen(tkey(t))} />)}
         </div>
       </div>
 
@@ -966,10 +967,10 @@ export default function App() {
 /* 分屏 tab:递归面板树(leaf=完整 TermTab:终端+预览+文件树,按连接键共享记忆;
    split=左右/上下 + 可拖比例分隔条);面板 hover 出 ×;Ctrl+D 关面板;
    摘到单面板退化回 TermTab(保持全功能) */
-function SplitTab({ tab, visible, focus, onFocus, onClosePane, onRatio, onPaneBusy, onPaneIdle, onPaneWake }: {
+function SplitTab({ tab, visible, focus, onFocus, onClosePane, onRatio, onPaneBusy, onPaneIdle, onPaneWake, onPaneSeen }: {
   tab: Tab; visible: boolean; focus?: string;
   onFocus: (id: string) => void; onClosePane: (id: string) => void; onRatio: (splitId: string, r: number) => void;
-  onPaneBusy?: () => void; onPaneIdle?: () => void; onPaneWake?: () => void;
+  onPaneBusy?: () => void; onPaneIdle?: () => void; onPaneWake?: () => void; onPaneSeen?: () => void;
 }) {
   const view = (n: PNode): React.ReactNode => {
     if (n.leaf) {
@@ -980,7 +981,7 @@ function SplitTab({ tab, visible, focus, onFocus, onClosePane, onRatio, onPaneBu
           onPointerDownCapture={() => onFocus(n.id)}>
           <TermTab conn={n.conn} keyId={connKeyId(n.conn)} visible={visible} pane
             onClose={() => onClosePane(n.id)}
-            onBusy={onPaneBusy} onIdle={onPaneIdle} onWake={onPaneWake} />
+            onBusy={onPaneBusy} onIdle={onPaneIdle} onWake={onPaneWake} onSeen={onPaneSeen} />
           {/* 未激活面板蒙一层薄纱:可辨但不影响阅读输出(不挡交互) */}
           {focus !== n.id && <div className="pointer-events-none absolute inset-0 z-10 bg-black/20" />}
         </div>
@@ -1027,9 +1028,30 @@ const paneId = () => (typeof crypto !== "undefined" && crypto.randomUUID)
 /** 树整体重赋 id:恢复持久化 tab 时净化历史脏数据(旧计数器 bug 可能留下重复 id=焦点/遮罩同时命中两块) */
 const reidTree = (n: PNode): PNode =>
   n.leaf ? { ...n, id: paneId() } : { ...n, id: paneId(), kids: [reidTree(n.kids[0]), reidTree(n.kids[1])] };
-function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }: { conn: Conn; keyId: string; visible: boolean; onClose: () => void; onBusy?: () => void; onIdle?: () => void; onWake?: () => void; pane?: boolean }) {
+function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, onSeen, pane }: { conn: Conn; keyId: string; visible: boolean; onClose: () => void; onBusy?: () => void; onIdle?: () => void; onWake?: () => void; onSeen?: () => void; pane?: boolean }) {
   const { target, ctn, engine, session } = conn;
   const enc = encodeURIComponent;
+  // 预览/编辑字号:全局一份(lib.fileFs),分屏多面板实时同步
+  const pvFs = useSyncExternalStore(fileFs.sub, fileFs.get);
+  // 编辑/预览并排开关:编辑态下左编辑器右渲染预览
+  const pvSplitOn = useSyncExternalStore(pvSplit.sub, pvSplit.get);
+  // 并排两栏滚动同步:容器捕获阶段收两侧 scroll(scroll 不冒泡但可捕获),
+  // 按滚动百分比互推(源码行与渲染高度非线性,精确对齐不可得,跟随即可);
+  // rAF 一帧短锁防回环(同步写入引发的对方 scroll 当帧忽略)
+  const splitEl = useRef<HTMLDivElement | null>(null);
+  const syncLock = useRef(false);
+  const syncScroll = (e: React.UIEvent) => {
+    if (syncLock.current) return;
+    const cont = splitEl.current, src = e.target as HTMLElement;
+    if (!cont || !cont.contains(src)) return;
+    const left = cont.querySelector(".cm-scroller"), right = cont.querySelector("[data-pv-scroll]");   // cm-scroller / 右栏滚动体
+    if (src !== left && src !== right) return;
+    const dst = src === left ? right : left as HTMLElement;
+    syncLock.current = true;
+    const sm = src.scrollHeight - src.clientHeight, dm = dst.scrollHeight - dst.clientHeight;
+    dst.scrollTop = sm > 0 && dm > 0 ? src.scrollTop / sm * dm : 0;
+    requestAnimationFrame(() => { syncLock.current = false; });
+  };
   // 树根(当前工作目录):按连接记忆,刷新不回 HOME
   const [root, setRoot] = useState<string | null>(() => {
     try { return JSON.parse(localStorage.getItem(`tg_root:${keyId}`) || "null"); } catch { return null; }
@@ -1235,11 +1257,24 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }
         )}
         {!started
           ? <div className="flex flex-1 items-center justify-center gap-2 text-sm text-zinc-500"><Loader2 className="h-4 w-4 animate-spin" />待激活…</div>
-          : <TermView active={visible} onClose={onClose} onBusy={onBusy} onIdle={onIdle} onWake={onWake} wsPath={wsPath} uiOffset={pane ? 64 : 34} />}
+          : <TermView active={visible} onClose={onClose} onBusy={onBusy} onIdle={onIdle} onWake={onWake} onSeen={onSeen} wsPath={wsPath} uiOffset={pane ? 64 : 34} />}
       </div>
 
       {pvTabs.length > 0 && (() => {
         const cur = pvTabs.find(t => t.path === pvCur) || pvTabs[pvTabs.length - 1];
+        // md 渲染(预览态 / 并排编辑的右栏共用):相对图片路径按 md 所在目录换算成远端下载 URL(同源带 cookie)
+        const mdView = (src: string) => (
+          <div data-pv-scroll className="h-full w-full overflow-auto p-4" style={{ fontSize: pvFs }}>
+            <Markdown text={src} resolveImg={u => {
+              if (/^(https?:|data:)/.test(u)) return u;
+              let p = u.split("#")[0].split("?")[0];
+              if (!p.startsWith("/")) p = `${cur.path.slice(0, cur.path.lastIndexOf("/"))}/${p}`;
+              const parts: string[] = [];
+              for (const seg of p.split("/")) { if (!seg || seg === ".") continue; if (seg === "..") parts.pop(); else parts.push(seg); }
+              return `${fsPath}/download?path=${encodeURIComponent("/" + parts.join("/"))}`;
+            }} />
+          </div>
+        );
         return (<>
           <div className="h-full w-1 shrink-0 cursor-col-resize bg-card"
             title={t("拖动调整预览区宽度")}
@@ -1266,15 +1301,30 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }
                 </div>
               ))}
               <span className="ml-auto flex shrink-0 items-center self-center">
+                {/* 字号:编辑器/文本/md 预览共用一份(全局),± 步进钳制 10–28 */}
+                <button className="rounded px-1 py-0.5 text-[15px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground"
+                  title={t("减小字号")} onClick={() => fileFs.set(pvFs - 1)}>−</button>
+                <button className="rounded px-1 py-0.5 text-[15px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground"
+                  title={t("增大字号")} onClick={() => fileFs.set(pvFs + 1)}>＋</button>
+                {["text", "md"].includes(cur.kind) && (
+                  // 并排开关:编辑态=左编辑器右渲染,关=单栏;开着时「切回预览」无意义(预览就在旁边)。
+                  // 打开时若还在预览态则顺带进编辑(一步到位),关闭只关布局不动编辑态
+                  <button title={t("编辑与预览并排")} onClick={() => { if (!pvSplitOn && cur.edit == null) startEdit(cur); pvSplit.set(!pvSplitOn); }}
+                    className={cn("rounded px-1.5 py-0.5 text-[12px] hover:bg-accent", pvSplitOn ? "font-medium text-primary hover:text-primary" : "text-muted-foreground hover:text-foreground")}>
+                    并排
+                  </button>
+                )}
                 {["text", "md"].includes(cur.kind) && (cur.edit != null ? (<>
                   <button title={t("保存(Ctrl+S)")} onClick={() => savePv(cur)}
                     className={cn("rounded px-1.5 py-0.5 text-[12px] hover:bg-accent", cur.edit !== cur.text ? "font-medium text-primary hover:text-primary" : "text-muted-foreground hover:text-foreground")}>
                     保存
                   </button>
-                  <button title={t("切回预览")} onClick={() => stopEdit(cur)}
-                    className="rounded px-1.5 py-0.5 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground">
-                    预览
-                  </button>
+                  {!pvSplitOn && (
+                    <button title={t("切回预览")} onClick={() => stopEdit(cur)}
+                      className="rounded px-1.5 py-0.5 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground">
+                      预览
+                    </button>
+                  )}
                 </>) : (
                   <button title={t("编辑此文件")} onClick={() => startEdit(cur)}
                     className="rounded px-1.5 py-0.5 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground">
@@ -1295,29 +1345,32 @@ function TermTab({ conn, keyId, visible, onClose, onBusy, onIdle, onWake, pane }
               {cur.err && <span className="text-sm text-destructive">{t("读取失败")}</span>}
               {cur.text == null && !cur.url && !cur.err && <span className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{t("加载中…")}</span>}
               {cur.edit != null ? (
-                <Suspense fallback={<span className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />加载编辑器…</span>}>
-                  <CodeArea key={cur.path} value={cur.edit}
-                    onChange={v => setPvTabs(ts => ts.map(x => x.path === cur.path ? { ...x, edit: v } : x))}
-                    onSave={() => savePv(cur)} />
-                </Suspense>
+                pvSplitOn ? (
+                  // 并排:左编辑器右渲染,md 即时跟手草稿(未保存也实时重渲);切换开关会重挂 CodeMirror(草稿在,撤销栈丢);
+                  // onScrollCapture=两栏滚动同步(scroll 不冒泡,捕获收)
+                  <div ref={splitEl} className="flex h-full w-full min-h-0" onScrollCapture={syncScroll}>
+                    <div className="h-full min-w-0 flex-1">
+                      <Suspense fallback={<span className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />加载编辑器…</span>}>
+                        <CodeArea key={cur.path} value={cur.edit}
+                          onChange={v => setPvTabs(ts => ts.map(x => x.path === cur.path ? { ...x, edit: v } : x))}
+                          onSave={() => savePv(cur)} />
+                      </Suspense>
+                    </div>
+                    <div className="h-full min-w-0 flex-1 border-l border-border">
+                      {cur.kind === "md" ? mdView(cur.edit)
+                        : <pre data-pv-scroll className="h-full w-full overflow-auto p-3 font-mono leading-relaxed whitespace-pre-wrap" style={{ fontSize: pvFs }}>{cur.edit}</pre>}
+                    </div>
+                  </div>
+                ) : (
+                  <Suspense fallback={<span className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />加载编辑器…</span>}>
+                    <CodeArea key={cur.path} value={cur.edit}
+                      onChange={v => setPvTabs(ts => ts.map(x => x.path === cur.path ? { ...x, edit: v } : x))}
+                      onSave={() => savePv(cur)} />
+                  </Suspense>
+                )
               ) : cur.text != null && (cur.kind === "md"
-                ? <div className="h-full w-full overflow-auto p-4"><Markdown text={cur.text}
-                    resolveImg={u => {
-                      // 相对路径按 md 所在目录换算成远端下载 URL(同源带 cookie)
-                      if (/^(https?:|data:)/.test(u)) return u;
-                      let p = u.split("#")[0].split("?")[0];
-                      if (!p.startsWith("/")) {
-                        const dir = cur.path.slice(0, cur.path.lastIndexOf("/"));
-                        p = `${dir}/${p}`;
-                      }
-                      const parts: string[] = [];
-                      for (const seg of p.split("/")) {
-                        if (!seg || seg === ".") continue;
-                        if (seg === "..") parts.pop(); else parts.push(seg);
-                      }
-                      return `${fsPath}/download?path=${encodeURIComponent("/" + parts.join("/"))}`;
-                    }} /></div>
-                : <pre className="h-full w-full overflow-auto p-3 font-mono text-[13px] leading-relaxed whitespace-pre-wrap">{cur.text}</pre>)}
+                ? mdView(cur.text)
+                : <pre className="h-full w-full overflow-auto p-3 font-mono leading-relaxed whitespace-pre-wrap" style={{ fontSize: pvFs }}>{cur.text}</pre>)}
               {cur.url && cur.kind === "image" && <ImgView key={cur.path} url={cur.url} name={cur.name} />}
               {cur.url && cur.kind === "video" && (
                 <video key={cur.url} src={cur.url} controls playsInline className="max-h-full max-w-full" />

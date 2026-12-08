@@ -44,8 +44,8 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
   const nk = () => `b${key++}`;
   let i = 0;
   const H = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
-  const HC = ["text-xl font-bold mt-5 mb-2.5", "text-lg font-bold mt-5 mb-2", "text-[15px] font-semibold mt-4 mb-1.5",
-    "text-[14.5px] font-semibold mt-3 mb-1", "font-semibold mt-2.5", "font-semibold mt-2.5"];
+  const HC = ["text-[1.45em] font-bold mt-5 mb-2.5", "text-[1.3em] font-bold mt-5 mb-2", "text-[1.1em] font-semibold mt-4 mb-1.5",
+    "text-[1.05em] font-semibold mt-3 mb-1", "font-semibold mt-2.5", "font-semibold mt-2.5"];   // 相对字号:随可调的正文缩放
   while (i < lines.length) {
     const ln = lines[i];
     if (!ln.trim()) { i++; continue; }
@@ -54,7 +54,7 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
       i++;
       while (i < lines.length && !lines[i].trim().startsWith("```")) buf.push(lines[i++]);
       i++;
-      out.push(<pre key={nk()} className="my-2.5 overflow-x-auto rounded-md bg-muted p-3 font-mono text-[12.5px] leading-relaxed">{buf.join("\n")}</pre>);
+      out.push(<pre key={nk()} className="my-2.5 overflow-x-auto rounded-md bg-muted p-3 font-mono text-[0.95em] leading-relaxed">{buf.join("\n")}</pre>);
       continue;
     }
     if (/^\s*<svg/i.test(ln)) {   // 内联 svg 块:整段编码成 data URI 走 <img>(img 方式禁脚本/禁外链,零注入)
@@ -91,7 +91,7 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
       const rows: string[][] = [];
       while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
       out.push(<div key={nk()} className="my-2.5 overflow-x-auto">
-        <table className="w-full border-collapse text-[13px]">
+        <table className="w-full border-collapse text-[0.98em]">
           <thead><tr>{head.map((c, j) => <th key={j} className="border border-border bg-muted px-2 py-1 text-left font-semibold">{il(c)}</th>)}</tr></thead>
           <tbody>{rows.map((r, ri) => <tr key={ri} className="even:bg-muted/40">{r.map((c, j) => <td key={j} className="border border-border px-2 py-1 align-top">{il(c)}</td>)}</tr>)}</tbody>
         </table></div>);
@@ -110,5 +110,5 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
     while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|>|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[i])) buf.push(lines[i++]);
     out.push(<p key={nk()} className="my-2">{il(buf.join(" "))}</p>);
   }
-  return <div className="text-[13.5px] leading-relaxed">{out}</div>;
+  return <div className="leading-relaxed">{out}</div>;   // 正文字号不设死:继承外层容器(预览器可调)
 }
