@@ -77,6 +77,14 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
   const [booting, setBooting] = useState(true);   // 首连遮罩:ws 首次 open/close 前转圈(建连+首屏重绘慢,黑屏无反馈)
   useEffect(() => { localStorage.setItem("ieoss_term_prefs", JSON.stringify(prefs)); }, [prefs]);
   const setFont = (f: number) => setPrefs(p => ({ ...p, fontSize: Math.min(32, Math.max(8, f)) }));
+  // 复制链路可见反馈:选中即复制/右键粘贴的成败都亮一下,失败不再静默瞎猜
+  const [copyMsg, setCopyMsg] = useState<string | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flashCopy = (m: string) => {
+    setCopyMsg(m);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopyMsg(null), 1800);
+  };
 
   // 设置面板点外收起(按钮+面板同域不收,点外收)
   useEffect(() => {
@@ -92,6 +100,12 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
       cursorBlink: true, scrollback: 5000,
       theme: { ...TERM_THEMES[prefs.theme] } as XTerm["options"]["theme"],
     });
+    // Ctrl/Cmd/Ctrl+Shift+V 放行给浏览器原生 paste:粘贴事件自带文本、无需 Clipboard API
+    // (http://IP 非安全上下文也能贴,效果≈Windows Terminal 的粘贴)。注意必须用
+    // attachCustomKeyEventHandler 方法挂——它不是构造参数,写进 options 会被静默忽略
+    // (vite 不做类型检查,之前就是这么失效的)。否则 xterm 把 Ctrl+V 变 \x16 发给应用,
+    // codex/claude code 当成"粘贴图片"去读服务器本机 X11 剪贴板,无桌面服务器必报 X11 unreachable
+    term.attachCustomKeyEventHandler(e => !((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v"));
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(ref.current!);
@@ -192,10 +206,46 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
       ws.send('{"ping":1}');
     };
     const pingT = setInterval(() => ping(true), 30_000);
-    // 网页版剪贴板体验(ssh 客户端级):选中即复制;右键粘贴
+    // 网页版剪贴板体验(ssh 客户端级):选中即复制;右键粘贴。
+    // http://IP 直连(非 localhost)不是安全上下文,navigator.clipboard 不存在——原实现静默
+    // 跳过,"选中即复制"看起来就坏了。退回 execCommand(仍认 mouseup 的 user gesture)兜底。
+    const fallbackCopy = (text: string): boolean => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch { /* 尽力而为 */ }
+      ta.remove();
+      term.focus();
+      return ok;
+    };
+    const copyOut = (text: string) => {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => flashCopy(`已复制 ${text.length} 字`))
+          .catch(() => flashCopy(fallbackCopy(text) ? `已复制 ${text.length} 字` : "复制失败(剪贴板被拒)"));
+      } else {
+        flashCopy(fallbackCopy(text) ? `已复制 ${text.length} 字` : "复制失败(非安全上下文,兜底也被拒)");
+      }
+    };
     term.onSelectionChange(() => {
       const sel = term.getSelection();
-      if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+      if (sel) copyOut(sel);
+    });
+    // OSC 52:tmux(set-clipboard external,复制时发出)推给外层终端的剪贴板序列。
+    // xterm.js 本体不处理,这里接住=tmux 侧复制(拖选/copy-mode yank)也直达浏览器剪贴板,
+    // 不再被静默丢弃。payload 为 base64(UTF-8);"?"是读取请求,忽略。
+    term.parser.addOscHandler(52, data => {
+      const semi = data.indexOf(";");
+      if (semi < 0) return false;
+      const payload = data.slice(semi + 1);
+      if (payload && payload !== "?") {
+        try { copyOut(new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0)))); }
+        catch { /* 非法 base64 忽略 */ }
+      }
+      return true;
     });
     const host = ref.current!;
     // 鼠标活动→即时补 ping(键盘输入本身就是流量):空闲超时从最后一次活动重算,人在终端前连接就不断;
@@ -208,7 +258,9 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
     host.addEventListener("mousemove", onMouse);
     host.oncontextmenu = e => {
       e.preventDefault();
-      navigator.clipboard?.readText().then(t => { if (t) term.paste(t); }).catch(() => {});
+      // http://IP 直连读不了剪贴板(非安全上下文):明说,终端聚焦时 Ctrl+V 是原生 paste 仍可用
+      if (!navigator.clipboard?.readText) { flashCopy("此地址读不了剪贴板:终端内请用 Ctrl+V"); return; }
+      navigator.clipboard.readText().then(t => { if (t) term.paste(t); }).catch(() => flashCopy("粘贴失败(浏览器拒绝读取)"));
     };
     connect();
     return () => { termRef.current = null; if (retry) clearTimeout(retry); if (idleT) clearTimeout(idleT); if (wakeT) clearTimeout(wakeT); if (accT) clearTimeout(accT); clearInterval(pingT); host.removeEventListener("mousedown", onMouse); host.removeEventListener("mousemove", onMouse); ws?.close(); ro.disconnect(); window.removeEventListener("resize", refit); host.oncontextmenu = null; term.dispose(); };
@@ -267,6 +319,9 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
       }}>
       <div ref={ref}
         className="relative min-h-0 flex-1 overflow-hidden px-1 [&_.xterm-viewport]:[scrollbar-width:none] [&_.xterm-viewport::-webkit-scrollbar]:hidden" />
+      {copyMsg && (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-40 -translate-x-1/2 rounded-md border border-white/10 bg-zinc-900/90 px-2 py-1 text-[12px] text-zinc-200 shadow-lg">{copyMsg}</div>
+      )}
       {booting && (
         <div className="absolute inset-0 z-20 flex items-center justify-center gap-2 text-sm text-zinc-400" style={{ background: TERM_THEMES[prefs.theme].background }}>
           <Loader2 className="h-4 w-4 animate-spin" />正在连接终端…

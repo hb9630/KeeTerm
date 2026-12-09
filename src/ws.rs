@@ -45,10 +45,39 @@ pub fn askpass_path() -> std::path::PathBuf {
     p
 }
 
+/// 容器内要跑的命令:无 session=登录 shell,有 session=attach-or-create tmux
+/// tmux 引导串:开鼠标(拖选进 copy-mode)+ 开 OSC52 剪贴板直通。terminfo 的 xterm-256color
+/// 多数发行版没有 Ms 能力,tmux 会认为外层终端不支持剪贴板而静默不发 OSC52——显式补
+/// terminal-overrides 才能让 tmux 侧复制(拖选松手/copy-mode)直达浏览器剪贴板。
+fn ctn_inner(session: &str) -> String {
+    if session.is_empty() {
+        "[ -e /bin/bash ] && exec /bin/bash || exec /bin/sh".to_string()
+    } else {
+        format!("tmux set -g window-size latest 2>/dev/null; tmux set -g mouse on 2>/dev/null; tmux set -g set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;c;%s\\007' 2>/dev/null; tmux new -A -s {}", shq(session))
+    }
+}
+
+/// 容器 exec 整命令(引擎探测:CLI 在且 daemon 活着才走 docker——只查 CLI 会闪 "Cannot connect
+/// to the Docker daemon at unix:///var/run/docker.sock" 再 fallback podman(一闪而过的错误))
+fn ctn_exec(ctn: &str, engine: &str, session: &str) -> String {
+    let run = format!("exec -it {} sh -c {}", shq(ctn), shq(&ctn_inner(session)));
+    match engine {
+        "docker" | "podman" => format!("{engine} {run}"),
+        _ => format!("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker {run} || podman {run}"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_command(entry: &Entry, ctn: &str, engine: &str, session: &str) -> CommandBuilder {
-    let _CTN_SHELL = "[ -e /bin/bash ] && exec /bin/bash || exec /bin/sh";
     if entry.kind == "local" {
+        if !ctn.is_empty() {
+            // 本机容器:与 ssh 目标同一条 exec 命令直接本机跑(local 分支曾忽略 ctn=登容器实为宿主 shell)
+            let mut c = CommandBuilder::new("sh");
+            c.arg("-c");
+            c.arg(ctn_exec(ctn, engine, session));
+            c.env("TERM", "xterm-256color");
+            return c;
+        }
         // 本机:Windows=PowerShell(自己登录自己),Unix=登录 shell
         let mut cmd = if cfg!(windows) {
             let mut c = CommandBuilder::new("powershell");
@@ -94,23 +123,11 @@ fn build_command(entry: &Entry, ctn: &str, engine: &str, session: &str) -> Comma
     }
     argv.push(target.clone());
     if !ctn.is_empty() {
-        let inner = if session.is_empty() {
-            "[ -e /bin/bash ] && exec /bin/bash || exec /bin/sh".to_string()
-        } else {
-            format!("tmux set -g window-size latest 2>/dev/null; tmux set -g mouse on 2>/dev/null; tmux new -A -s {}", shq(session))
-        };
-        let run = format!("exec -it {} sh -c {}", shq(ctn), shq(&inner));
-        let full = match engine {
-            "docker" | "podman" => format!("{engine} {run}"),
-            // 引擎探测:CLI 在且 daemon 活着才走 docker——只查 CLI 会闪 "Cannot connect to the
-            // Docker daemon at unix:///var/run/docker.sock" 再 fallback podman(一闪而过的错误)
-            _ => format!("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker {run} || podman {run}"),
-        };
         argv.push("-tt".into());
-        argv.push(full);
+        argv.push(ctn_exec(ctn, engine, session));
     } else if !session.is_empty() {
         argv.push("-tt".into());
-        argv.push(format!("tmux set -g window-size latest 2>/dev/null; tmux set -g mouse on 2>/dev/null; tmux new -A -s {}", shq(session)));
+        argv.push(ctn_inner(session));
     }
 
     let mut c = if ask_user {
