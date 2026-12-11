@@ -1,9 +1,34 @@
 /* 迷你 markdown 渲染(文件预览用):零依赖,块级状态机 + 内联 tokenizer,
    输出 React 元素——文本全走 React 转义,天然防注入,不引 marked/react-markdown。
-   覆盖:标题/段落/围栏代码/引用/有序无序列表/GFM 表格/分隔线/行内 code·粗·斜·删·链接。 */
-import React from "react";
+   覆盖:标题/段落/围栏代码/引用/有序无序列表/GFM 表格/分隔线/行内 code·粗·斜·删·链接/数学公式。
+   公式是唯一例外引了 KaTeX(自渲染太重):懒加载,遇到 $/$$ 才拉;renderToString 默认
+   trust:false(\href 等被禁)+ 源文本转义,输出纯排版 span 无脚本,HTML 注入面与传统路径等价。 */
+import React, { useEffect, useState } from "react";
 
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(!\[[^\]\n]*\]\([^)\s]+\))|(\[[^\]\n]+\]\([^)\s]+\))/g;
+const INLINE = /(`[^`\n]+`)|(\$[^$\n]+\$)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(!\[[^\]\n]*\]\([^)\s]+\))|(\[[^\]\n]+\]\([^)\s]+\))/g;
+
+// KaTeX 懒加载(单例):js(~280KB)+css/字体只在首遇公式时拉一次,纯文本页面零开销
+let katexP: Promise<typeof import("katex")["default"]> | null = null;
+const loadKatex = () => katexP ??= Promise.all([
+  import("katex"),
+  import("katex/dist/katex.min.css"),
+]).then(([m]) => m.default);
+
+function MathSpan({ tex, display }: { tex: string; display?: boolean }) {
+  const [html, setHtml] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    loadKatex()
+      .then(k => { if (alive) setHtml(k.renderToString(tex, { displayMode: display, throwOnError: false })); })
+      .catch(() => { /* 加载失败保持原文 */ });
+    return () => { alive = false; };
+  }, [tex, display]);
+  // 加载完成前(或失败)先按原文显示,避免闪空
+  if (html == null) return <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.92em]">{tex}</code>;
+  return display
+    ? <div className="my-2 overflow-x-auto" dangerouslySetInnerHTML={{ __html: html }} />
+    : <span dangerouslySetInnerHTML={{ __html: html }} />;
+}
 
 function inline(src: string, img?: (u: string) => string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
@@ -13,6 +38,12 @@ function inline(src: string, img?: (u: string) => string): React.ReactNode[] {
     if (m.index > last) out.push(src.slice(last, m.index));
     const tok = m[0], key = `i${m.index}`;
     if (tok.startsWith("`")) out.push(<code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.92em]">{tok.slice(1, -1)}</code>);
+    else if (tok.startsWith("$")) {
+      // 行内公式:内容首尾须非空白——"$5 和 $6"这类价格文本按原样显示
+      const body = tok.slice(1, -1);
+      if (/^\S/.test(body) && /\S$/.test(body)) out.push(<MathSpan key={key} tex={body} />);
+      else out.push(tok);
+    }
     else if (tok.startsWith("**") || tok.startsWith("__")) out.push(<strong key={key} className="font-semibold">{tok.slice(2, -2)}</strong>);
     else if (tok.startsWith("~~")) out.push(<s key={key} className="opacity-60">{tok.slice(2, -2)}</s>);
     else if (tok.startsWith("![")) {
@@ -71,6 +102,18 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
       // 未闭合:落到下面按普通段落处理
     }
     if (/^\s*<\/?(div|p|center)\b[^>]*>\s*$/i.test(ln)) { i++; continue; }   // 纯排版标签行(常与 svg 组合):不显示原文
+    if (ln.trim().startsWith("$$")) {   // 块级公式 $$…$$:单行闭合或吃到闭合 $$ 行
+      let buf = ln.trim().slice(2);
+      if (buf.endsWith("$$")) buf = buf.slice(0, -2);
+      else {
+        i++;
+        while (i < lines.length && !lines[i].includes("$$")) { buf += `\n${lines[i]}`; i++; }
+        if (i < lines.length) { const l = lines[i]; buf += `\n${l.slice(0, l.indexOf("$$"))}`; }
+      }
+      i++;
+      out.push(<MathSpan key={nk()} tex={buf.trim()} display />);
+      continue;
+    }
     const h = /^(#{1,6})\s+(.*)$/.exec(ln);
     if (h) {
       const Tag = H[h[1].length - 1];
@@ -107,7 +150,7 @@ export default function Markdown({ text, resolveImg }: { text: string; resolveIm
       continue;
     }
     const buf = [ln]; i++;   // 段落:吃到空行/特殊行
-    while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|>|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[i])) buf.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|>|\$\$|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[i])) buf.push(lines[i++]);
     out.push(<p key={nk()} className="my-2">{il(buf.join(" "))}</p>);
   }
   return <div className="leading-relaxed">{out}</div>;   // 正文字号不设死:继承外层容器(预览器可调)
