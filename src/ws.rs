@@ -57,13 +57,14 @@ fn ctn_inner(session: &str) -> String {
     }
 }
 
-/// 容器 exec 整命令(引擎探测:CLI 在且 daemon 活着才走 docker——只查 CLI 会闪 "Cannot connect
-/// to the Docker daemon at unix:///var/run/docker.sock" 再 fallback podman(一闪而过的错误))
+/// 容器 exec 整命令(引擎探测:CLI 在+daemon 活+容器确属 docker 才走 docker,否则 podman。
+/// 只查 CLI 会闪 "Cannot connect to the Docker daemon";不查归属会闪 "Error response from
+/// daemon: No such container"——试错 fallback 的报错直打 pty,顶部留一行红字但仍进入)
 fn ctn_exec(ctn: &str, engine: &str, session: &str) -> String {
     let run = format!("exec -it {} sh -c {}", shq(ctn), shq(&ctn_inner(session)));
     match engine {
         "docker" | "podman" => format!("{engine} {run}"),
-        _ => format!("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker {run} || podman {run}"),
+        _ => format!("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker inspect {} >/dev/null 2>&1 && docker {run} || podman {run}", shq(ctn)),
     }
 }
 
