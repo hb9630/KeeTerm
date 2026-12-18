@@ -46,14 +46,20 @@ pub fn askpass_path() -> std::path::PathBuf {
 }
 
 /// 容器内要跑的命令:无 session=登录 shell,有 session=attach-or-create tmux
-/// tmux 引导串:开鼠标(拖选进 copy-mode)+ 开 OSC52 剪贴板直通。terminfo 的 xterm-256color
-/// 多数发行版没有 Ms 能力,tmux 会认为外层终端不支持剪贴板而静默不发 OSC52——显式补
-/// terminal-overrides 才能让 tmux 侧复制(拖选松手/copy-mode)直达浏览器剪贴板。
+/// tmux 引导串:开鼠标+开 OSC52 剪贴板直通。terminfo 的 xterm-256color 多数发行版没有
+/// Ms 能力,tmux 会认为外层终端不支持剪贴板而静默不发 OSC52——显式补 terminal-overrides
+/// 才能让 tmux 侧复制直达浏览器剪贴板。mouse on 的意义:全屏 TUI(claude 等)自己开鼠标时
+/// tmux 透传滚轮,claude 自滚对话输入框不动;注意窗口尺寸异常会致 claude 记
+/// fullscreenAutoDisabled 永久退回内联无鼠标(2026-12-18 踩过,清 ~/.claude.json 该键恢复)。
+/// 时序:会话创建时拷贝当时 global 快照,若 set -g 跑在 server 起来之前(首连)会静默失败,
+/// 该会话就永远错过——故先 new -Ad 幂等保活(存在则不动/不存在则后台建),
+/// 再 set -t 定向补会话级,最后 new -A 正常 attach。
 fn ctn_inner(session: &str) -> String {
     if session.is_empty() {
         "[ -e /bin/bash ] && exec /bin/bash || exec /bin/sh".to_string()
     } else {
-        format!("tmux set -g window-size latest 2>/dev/null; tmux set -g mouse on 2>/dev/null; tmux set -g set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;c;%s\\007' 2>/dev/null; tmux new -A -s {}", shq(session))
+        let s = shq(session);
+        format!("tmux new -Ad -s {s} 2>/dev/null; tmux set -g set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;c;%s\\007' 2>/dev/null; tmux set -t {s} mouse on 2>/dev/null; tmux set -t {s} -w window-size latest 2>/dev/null; tmux new -A -s {s}")
     }
 }
 

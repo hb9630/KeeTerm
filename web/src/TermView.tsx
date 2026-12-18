@@ -266,7 +266,9 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
     return () => { termRef.current = null; if (retry) clearTimeout(retry); if (idleT) clearTimeout(idleT); if (wakeT) clearTimeout(wakeT); if (accT) clearTimeout(accT); clearInterval(pingT); host.removeEventListener("mousedown", onMouse); host.removeEventListener("mousemove", onMouse); ws?.close(); ro.disconnect(); window.removeEventListener("resize", refit); host.oncontextmenu = null; term.dispose(); };
   }, [wsPath]);
 
-  // 触屏滚动:xterm 视口不吃 touch 手势,手动转发 scrollLines(拖动=回滚看历史,松手留在原地)
+  // 触屏滚动:xterm 视口不吃 touch 手势,手动转发。normal 屏=scrollLines 回滚本地历史;
+  // alternate 屏(tmux/全屏应用)本地无 scrollback 可滚,合成 wheel 派发到 xterm——与 Mac
+  // 触摸板同路径:应用开鼠标协议→SGR 序列发给 tmux 进 copy-mode,未开→方向键兜底
   useEffect(() => {
     const el = ref.current;
     if (!el || !isTouch) return;
@@ -274,10 +276,19 @@ export function TermView({ wsPath, uiOffset = 0, active = true, onClose, onBusy,
     const ts = (e: TouchEvent) => { y0 = e.touches[0].clientY; acc = 0; };
     const tm = (e: TouchEvent) => {
       e.preventDefault();
-      const y = e.touches[0].clientY;
+      const tc = e.touches[0];
+      const y = tc.clientY;
       acc += y0 - y; y0 = y;
+      const term = termRef.current;
       const lines = Math.trunc(acc / 22);
-      if (lines) { termRef.current?.scrollLines(lines); acc -= lines * 22; }
+      if (!term || !lines) return;
+      acc -= lines * 22;
+      if (term.buffer.active.type === "alternate") {
+        const te = term.element;
+        if (te) te.dispatchEvent(new WheelEvent("wheel", { cancelable: true, clientX: tc.clientX, clientY: y, deltaY: lines * 22 }));
+      } else {
+        term.scrollLines(lines);
+      }
     };
     el.addEventListener("touchstart", ts, { passive: true });
     el.addEventListener("touchmove", tm, { passive: false });
