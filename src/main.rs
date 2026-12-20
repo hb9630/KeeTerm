@@ -352,35 +352,36 @@ async fn containers(
     State((reg, auth)): State<Shared>,
     headers: HeaderMap,
     Path(target): Path<String>,
-    Query(q): Query<TgtQuery>,
 ) -> Response {
     if !auth.check(&headers) { return StatusCode::UNAUTHORIZED.into_response(); }
     let Some(entry) = reg.resolve(&target) else { return StatusCode::NOT_FOUND.into_response(); };
+    // 双引擎聚合:docker 与 podman 容器都挂上(单引擎先到即 return 会把另一引擎整个遮蔽);
+    // 每容器带 engine 字段,exec 路由按容器级走。同名(podman 兼容 socket 场景)先到先得,docker 优先与 exec 探测一致。
     // 先带 compose 项目 label(分组用);老版本引擎模板不认 .Label 时回退三列
     let fmts = [
         "'{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Label \"com.docker.compose.project\"}}'",
         "'{{.Names}}\\t{{.Image}}\\t{{.Status}}'",
     ];
+    let mut v: Vec<serde_json::Value> = vec![];
+    let mut seen = std::collections::HashSet::new();
     for engine in ["docker", "podman"] {
-        for fmt in fmts {
+        'fmt: for fmt in fmts {
             if let Ok((rc, out)) = fsx::run_on(&entry, "", "", &format!("command -v {engine} >/dev/null 2>&1 && {engine} ps -a --format {fmt}"), 30).await {
-                if rc == 0 && !out.is_empty() {
-                    let mut v = vec![];
-                    for ln in String::from_utf8_lossy(&out).lines() {
-                        let mut it = ln.splitn(4, '\t');
-                        if let (Some(n), Some(i), Some(s), cp) = (it.next(), it.next(), it.next(), it.next().unwrap_or("")) {
-                            if !n.is_empty() {
-                                v.push(serde_json::json!({ "name": n, "image": i, "running": s.starts_with("Up"), "compose": cp }));
-                            }
+                if rc != 0 { continue; }               // 模板不认:试回退格式
+                for ln in String::from_utf8_lossy(&out).lines() {
+                    let mut it = ln.splitn(4, '\t');
+                    if let (Some(n), Some(i), Some(s), cp) = (it.next(), it.next(), it.next(), it.next().unwrap_or("")) {
+                        if !n.is_empty() && seen.insert(n.to_string()) {
+                            v.push(serde_json::json!({ "name": n, "image": i, "running": s.starts_with("Up"), "compose": cp, "engine": engine }));
                         }
                     }
-                    v.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
-                    return Json(serde_json::json!({ "engine": engine, "containers": v })).into_response();
                 }
+                break 'fmt;                            // 模板认了(空也算数),本引擎列完
             }
         }
     }
-    Json(serde_json::json!({ "containers": [] })).into_response()
+    v.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
+    Json(serde_json::json!({ "containers": v })).into_response()
 }
 
 async fn tmux_list(

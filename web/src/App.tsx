@@ -19,7 +19,7 @@ interface Target {
   name: string; kind: string; source: string; note: string;
   user: string; addr: string; port: string; has_pass: boolean;
 }
-interface Ctn { name: string; image: string; running: boolean; compose?: string }
+interface Ctn { name: string; image: string; running: boolean; compose?: string; engine?: string }
 type PvTab = { path: string; name: string; kind: string; url?: string; text?: string; err?: boolean; edit?: string; sig?: string };
 interface Tab { target: string; ctn?: string; engine?: string; session?: string; inst?: number; root?: PNode }
 interface Ctx { x: number; y: number; t: Target; ctn?: string; sessions?: "loading" | string[] }
@@ -242,7 +242,6 @@ export default function App() {
   // 下拉树的独立展开状态(与左栏互不影响)
   const [pOpen, setPOpen] = useState<Record<string, "loading" | { engine: string; list: Ctn[] }>>({});
   const [pGrp, setPGrp] = useState<Record<string, boolean>>({});
-  const pEngOf = (name: string) => { const n = pOpen[name]; return n && n !== "loading" ? n.engine : ""; };
   const pToggle = async (name: string) => {
     if (pOpen[name]) { setPOpen(o => { const n = { ...o }; delete n[name]; return n; }); return; }
     setPOpen(o => ({ ...o, [name]: "loading" }));
@@ -504,12 +503,18 @@ export default function App() {
     const n = open[name];
     return n && n !== "loading" ? n.engine : "";
   };
+  // 容器级引擎(双引擎聚合后同一主机下 docker/podman 混挂,路由必须按容器走);查不到回退主机级
+  const ctnEngOf = (name: string, ctn: string) => {
+    const n = open[name];
+    const e = n && n !== "loading" ? n.list.find(c => c.name === ctn)?.engine : "";
+    return e || engOf(name);
+  };
 
   const hostMenu = async (e: React.MouseEvent, t: Target, ctn?: string) => {
     e.preventDefault();
     setCtx({ x: e.clientX, y: e.clientY, t, ctn, sessions: "loading" });
     const base = ctn
-      ? `api/t/target/${encodeURIComponent(t.name)}/tmux?ctn=${encodeURIComponent(ctn)}${engOf(t.name) ? `&engine=${engOf(t.name)}` : ""}`
+      ? `api/t/target/${encodeURIComponent(t.name)}/tmux?ctn=${encodeURIComponent(ctn)}${ctnEngOf(t.name, ctn) ? `&engine=${ctnEngOf(t.name, ctn)}` : ""}`
       : `api/t/target/${encodeURIComponent(t.name)}/tmux`;
     try {
       const r = await api<{ sessions: string[] }>(base);
@@ -545,7 +550,7 @@ export default function App() {
   useEffect(() => { Object.keys(open).forEach(n => { if (open[n] === "loading") loadHost(n); }); }, []);
 
   const killSess = async (t: Target, ctn: string | undefined, sess: string) => {
-    const eng = ctn ? engOf(t.name) : "";
+    const eng = ctn ? ctnEngOf(t.name, ctn) : "";
     const url = ctn
       ? `api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}&ctn=${encodeURIComponent(ctn)}${eng ? `&engine=${eng}` : ""}`
       : `api/t/target/${encodeURIComponent(t.name)}/tmux/kill?session=${encodeURIComponent(sess)}`;
@@ -586,7 +591,7 @@ export default function App() {
   }, []);
 
   // 目标树渲染:左栏与 tab 头下拉选择器共用一份;展开状态各自独立(下拉里展开不影响左栏)
-  const renderTree = (tree: typeof open, g: typeof grp, tog: (n: string) => void, eng: (n: string) => string, setG: typeof setGrp) => shown.map(hst => {
+  const renderTree = (tree: typeof open, g: typeof grp, tog: (n: string) => void, setG: typeof setGrp) => shown.map(hst => {
     const node = tree[hst.name];
     const cts = node === "loading" ? node : node?.list;
     const st = alive[hst.name] == null ? "text-muted-foreground" : alive[hst.name] ? "text-emerald-500" : "text-muted-foreground/35";
@@ -621,9 +626,9 @@ export default function App() {
           const ctnBtn = (c: Ctn, pl: string) => (
             <button key={c.name}
               onContextMenu={e => hostMenu(e, hst, c.name)}
-              title={`${eng(hst.name) === "podman" ? "podman" : "docker"} · ${c.image}${c.running ? "" : "(未运行)"} · 右键登入`}
+              title={`${c.engine === "podman" ? "podman" : "docker"} · ${c.image}${c.running ? "" : "(未运行)"} · 右键登入`}
               className={cn("flex w-full items-center gap-2 rounded-lg py-1.5 pr-2 text-left transition-colors hover:bg-muted", pl)}>
-              {eng(hst.name) === "podman"
+              {c.engine === "podman"
                 ? <Box className="h-4 w-4 shrink-0 text-muted-foreground" />
                 : <Container className="h-4 w-4 shrink-0 text-muted-foreground" />}
               <span className="min-w-0 flex-1 truncate">{c.name}</span>
@@ -670,7 +675,7 @@ export default function App() {
   );
   const sessItem = (tg: Target, ctn: string | undefined, sess: string) => (
     <div className="flex items-center">
-      <button onClick={e => { setCtx(null); openConn({ target: tg.name, ctn, engine: ctn ? engOf(tg.name) || undefined : undefined, session: sess }, e); }}
+      <button onClick={e => { setCtx(null); openConn({ target: tg.name, ctn, engine: ctn ? ctnEngOf(tg.name, ctn) || undefined : undefined, session: sess }, e); }}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] hover:bg-accent">
         <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">{sess}</span>
@@ -787,7 +792,7 @@ export default function App() {
                 style={{ left: pickPos.left, top: pickPos.top }}>
                 <div className="px-2 pb-1 pt-0.5 text-[11px] text-muted-foreground">{t("主机 / 容器(右键选择连接方式)")}</div>
                 {targets == null && <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{t("加载目标…")}</div>}
-                {renderTree(pOpen, pGrp, pToggle, pEngOf, setPGrp)}
+                {renderTree(pOpen, pGrp, pToggle, setPGrp)}
                 <div className="mx-2 my-1 h-px bg-border/70" />
                 <button onClick={openSshCfg}
                   className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-accent">
@@ -862,10 +867,10 @@ export default function App() {
             {ctx.ctn ? `${ctx.t.name} · ${ctx.ctn}` : ctx.t.name}
           </div>
           {item(t("SSH 登入"), ctx.ctn
-            ? (engOf(ctx.t.name) === "podman" ? <Box className="h-3.5 w-3.5 text-muted-foreground" /> : <Box className="h-3.5 w-3.5 text-muted-foreground" />)
+            ? (ctnEngOf(ctx.t.name, ctx.ctn) === "podman" ? <Box className="h-3.5 w-3.5 text-muted-foreground" /> : <Box className="h-3.5 w-3.5 text-muted-foreground" />)
             : <Monitor className="h-3.5 w-3.5 text-muted-foreground" />,
             e => openConn(ctx.ctn
-              ? { target: ctx.t.name, ctn: ctx.ctn, engine: engOf(ctx.t.name) || undefined }
+              ? { target: ctx.t.name, ctn: ctx.ctn, engine: ctnEngOf(ctx.t.name, ctx.ctn) || undefined }
               : { target: ctx.t.name }, e))}
           <div className="mx-2 my-1 h-px bg-border/70" />
           {ctx.sessions === "loading"
@@ -874,7 +879,7 @@ export default function App() {
               {(ctx.sessions || []).map(s => sessItem(ctx.t, ctx.ctn, s))}
               {item(ctx.sessions?.length ? t("新建会话") : t("新建 tmux"), <Plus className="h-3.5 w-3.5 text-muted-foreground" />,
                 e => openConn(ctx.ctn
-                  ? { target: ctx.t.name, ctn: ctx.ctn, engine: engOf(ctx.t.name) || undefined, session: nextSession(ctx.sessions) }
+                  ? { target: ctx.t.name, ctn: ctx.ctn, engine: ctnEngOf(ctx.t.name, ctx.ctn) || undefined, session: nextSession(ctx.sessions) }
                   : { target: ctx.t.name, session: nextSession(ctx.sessions) }, e))}
             </>}
           <div className="px-2 pb-0.5 pt-1 text-[10px] text-muted-foreground/70">{t("Shift+点击=左右拆分 · Alt+点击=上下拆分")}</div>
