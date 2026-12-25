@@ -54,20 +54,27 @@ pub fn askpass_path() -> std::path::PathBuf {
 /// 时序:会话创建时拷贝当时 global 快照,若 set -g 跑在 server 起来之前(首连)会静默失败,
 /// 该会话就永远错过——故先 new -Ad 幂等保活(存在则不动/不存在则后台建),
 /// 再 set -t 定向补会话级,最后 new -A 正常 attach。
-fn ctn_inner(session: &str) -> String {
+/// kid: 本连接唯一标记,容器内最终滞留进程的 environ 带 KEEPER_ID=kid,ws 断开时据此
+/// 精确杀掉本连接泄在容器里的进程,不伤其他连接。docker exec 无"断开即杀"语义,
+/// pts master 由 shim 持有不关,滞留进程等 stdin EOF 永等不到:死锁永生,必须主动杀。
+/// 【绝不 export】:tmux server 由第一个 client fork 而来、整份继承 environ(2026-12-25
+/// 实测 /proc/$(pidof tmux)/environ 带 client 的变量),export 了清理会把 server 一起杀、
+/// 保活全毁。故 KEEPER_ID 只用 `exec env KEEPER_ID=...` 挂在最后那个 exec 替换后的
+/// 进程上(tmux client / 登录 shell)——server 由前面不带 kid 的 new -Ad 创建,干净。
+fn ctn_inner(session: &str, kid: &str) -> String {
     if session.is_empty() {
-        "[ -e /bin/bash ] && exec /bin/bash || exec /bin/sh".to_string()
+        format!("[ -e /bin/bash ] && exec env KEEPER_ID={kid} /bin/bash || exec env KEEPER_ID={kid} /bin/sh")
     } else {
         let s = shq(session);
-        format!("tmux new -Ad -s {s} 2>/dev/null; tmux set -g set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;c;%s\\007' 2>/dev/null; tmux set -t {s} mouse on 2>/dev/null; tmux set -t {s} -w window-size latest 2>/dev/null; tmux new -A -s {s}")
+        format!("tmux new -Ad -s {s} 2>/dev/null; tmux set -g set-clipboard on 2>/dev/null; tmux set -as terminal-overrides ',*:Ms=\\E]52;c;%s\\007' 2>/dev/null; tmux set -t {s} mouse on 2>/dev/null; tmux set -t {s} -w window-size latest 2>/dev/null; exec env KEEPER_ID={kid} tmux new -A -s {s}")
     }
 }
 
 /// 容器 exec 整命令(引擎探测:CLI 在+daemon 活+容器确属 docker 才走 docker,否则 podman。
 /// 只查 CLI 会闪 "Cannot connect to the Docker daemon";不查归属会闪 "Error response from
 /// daemon: No such container"——试错 fallback 的报错直打 pty,顶部留一行红字但仍进入)
-fn ctn_exec(ctn: &str, engine: &str, session: &str) -> String {
-    let run = format!("exec -it {} sh -c {}", shq(ctn), shq(&ctn_inner(session)));
+fn ctn_exec(ctn: &str, engine: &str, session: &str, kid: &str) -> String {
+    let run = format!("exec -it {} sh -c {}", shq(ctn), shq(&ctn_inner(session, kid)));
     match engine {
         "docker" | "podman" => format!("{engine} {run}"),
         _ => format!("command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker inspect {} >/dev/null 2>&1 && docker {run} || podman {run}", shq(ctn)),
@@ -75,13 +82,13 @@ fn ctn_exec(ctn: &str, engine: &str, session: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_command(entry: &Entry, ctn: &str, engine: &str, session: &str) -> CommandBuilder {
+fn build_command(entry: &Entry, ctn: &str, engine: &str, session: &str, kid: &str) -> CommandBuilder {
     if entry.kind == "local" {
         if !ctn.is_empty() {
             // 本机容器:与 ssh 目标同一条 exec 命令直接本机跑(local 分支曾忽略 ctn=登容器实为宿主 shell)
             let mut c = CommandBuilder::new("sh");
             c.arg("-c");
-            c.arg(ctn_exec(ctn, engine, session));
+            c.arg(ctn_exec(ctn, engine, session, kid));
             c.env("TERM", "xterm-256color");
             return c;
         }
@@ -131,10 +138,11 @@ fn build_command(entry: &Entry, ctn: &str, engine: &str, session: &str) -> Comma
     argv.push(target.clone());
     if !ctn.is_empty() {
         argv.push("-tt".into());
-        argv.push(ctn_exec(ctn, engine, session));
+        argv.push(ctn_exec(ctn, engine, session, kid));
     } else if !session.is_empty() {
         argv.push("-tt".into());
-        argv.push(ctn_inner(session));
+        // ssh 直连 tmux(非容器):sshd 断开会关 pty master,client 收 EOF/HUP 自然退出,不泄
+        argv.push(ctn_inner(session, kid));
     }
 
     let mut c = if ask_user {
@@ -194,7 +202,10 @@ pub async fn pump(mut ws: WebSocket, entry: Entry, ctn: String, engine: String, 
         Ok(p) => p,
         Err(e) => { let _ = ws.send(Message::Text(format!("__ERR__pty 打开失败:{e}").into())).await; return; }
     };
-    let mut cmd = build_command(&entry, &ctn, &engine, &session);
+    // 本连接唯一标记:容器内滞留进程 environ 带 KEEPER_ID=<kid>,断开时按此精确清理。
+    // pid+纳秒零填充定长:environ 是 NUL 分隔字节流、grep 无词边界,变长 kid 互为前缀会误杀
+    let kid = format!("kt{:07}{:019}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    let mut cmd = build_command(&entry, &ctn, &engine, &session, &kid);
     let home = if cfg!(windows) {
         std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
     } else {
@@ -267,4 +278,17 @@ pub async fn pump(mut ws: WebSocket, entry: Entry, ctn: String, engine: String, 
     pump_out.abort();
     let _ = child.kill();
     let _ = child.wait();
+    // 容器连接(含 mux 会话与普通 shell):按 kid 精确杀掉本连接泄在容器内的滞留进程
+    // (environ 匹配,不伤同容器其他活连接;tmux 会话留在 server,保活语义不变)。
+    // docker exec 无"断开即杀"语义故须主动杀;ssh 直连 tmux(sshd 断开关 pty master)与
+    // 本机 tmux(本机 pty 断)client 自然退出不泄。普通 shell 若引擎侧正常发了 SIGHUP、
+    // grep 不到活进程则空转一次,无害。异步发不拖断开响应;超时由 run_on 兜底,
+    // 清理失败不影响下次(每次连接独立 kid)。
+    if !ctn.is_empty() {
+        let (e, c, g, k) = (entry.clone(), ctn.clone(), engine.clone(), kid);
+        tokio::spawn(async move {
+            let script = format!("for d in /proc/[0-9]*; do grep -aq 'KEEPER_ID={k}' \"$d/environ\" 2>/dev/null && kill ${{d#/proc/}} 2>/dev/null; done");
+            let _ = crate::fsx::run_on(&e, &c, &g, &script, 10).await;
+        });
+    }
 }
