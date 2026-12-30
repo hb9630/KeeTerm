@@ -503,8 +503,36 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     eprintln!("[KeeTerm] listening on {host}:{port} (targets: ~/.ssh/config + {})", reg.toml_path.display());
-    axum::serve(listener, app).await?;
+    serve_keepalive(listener, app).await?;
     Ok(())
+}
+
+/// accept 循环自管连接(替代 axum::serve:它对 socket 没有配置入口)。每连接设 TCP
+/// keepalive——客户端(手机等)异常断网后 TCP 半开,服务端无探测则连接 fd 永生泄漏:
+/// 12-25 起四天攒 988 条死连接塞满 1024 fd 上限,监控 spawn ssh 随机 emfile →
+/// host 卡片间歇离线(目标机全无辜)。keepalive 60s 后每 10s 探测,内核判死关 fd。
+/// with_upgrades:WS 升级(101)需要,与 axum::serve 内部同款。
+async fn serve_keepalive(listener: tokio::net::TcpListener, app: Router) -> Result<()> {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto;
+    use hyper_util::service::TowerToHyperService;
+    use socket2::{SockRef, TcpKeepalive};
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        let ka = TcpKeepalive::new()
+            .with_time(std::time::Duration::from_secs(60))
+            .with_interval(std::time::Duration::from_secs(10));
+        let _ = SockRef::from(&stream).set_tcp_keepalive(&ka);
+        let svc = TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            if let Err(e) = auto::Builder::new(TokioExecutor::new())
+                .serve_connection_with_upgrades(TokioIo::new(stream), svc)
+                .await
+            {
+                eprintln!("[KeeTerm] conn {peer} 断开异常:{e}");
+            }
+        });
+    }
 }
 
 /// 静态目录服务(开发模式):极简实现,够用
